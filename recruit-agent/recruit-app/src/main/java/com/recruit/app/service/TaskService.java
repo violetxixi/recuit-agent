@@ -60,6 +60,15 @@ public class TaskService {
         taskMapper.updateById(task);
     }
 
+    public void updateProgress(Long taskId, int progress) {
+        Task task = taskMapper.selectById(taskId);
+        if (task == null) {
+            return;
+        }
+        task.setProgress(Math.max(0, Math.min(100, progress)));
+        taskMapper.updateById(task);
+    }
+
     public void markSuccess(Long taskId) {
         Task task = taskMapper.selectById(taskId);
         if (task == null) {

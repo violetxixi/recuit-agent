@@ -1,8 +1,10 @@
 package com.recruit.web.controller;
 
+import com.recruit.app.service.MatchBatchService;
 import com.recruit.app.service.MatchService;
 import com.recruit.common.api.PageResult;
 import com.recruit.common.api.R;
+import com.recruit.domain.dto.BatchDtos;
 import com.recruit.domain.dto.MatchDtos;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -24,11 +26,18 @@ import org.springframework.web.bind.annotation.RestController;
 public class MatchController {
 
     private final MatchService matchService;
+    private final MatchBatchService matchBatchService;
 
     @PostMapping("/run")
     @PreAuthorize("hasAuthority('recruit:match:run')")
     public R<MatchDtos.MatchTaskVO> run(@Valid @RequestBody MatchDtos.MatchRunRequest request) {
         return R.ok(matchService.run(request));
+    }
+
+    @PostMapping("/batch")
+    @PreAuthorize("hasAuthority('recruit:match:run')")
+    public R<BatchDtos.BatchMatchResult> batch(@Valid @RequestBody BatchDtos.BatchMatchRequest request) {
+        return R.ok(matchBatchService.runBatch(request));
     }
 
     @GetMapping

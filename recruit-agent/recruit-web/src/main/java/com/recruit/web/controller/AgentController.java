@@ -87,6 +87,7 @@ public class AgentController {
     }
 
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PreAuthorize("hasAuthority('recruit:agent:invoke')")
     public SseEmitter chat(@Valid @RequestBody AgentDtos.ChatRequest request) {
         SseEmitter emitter = new SseEmitter(120_000L);
         chatService.stream(request, emitter);
@@ -94,11 +95,13 @@ public class AgentController {
     }
 
     @GetMapping("/sessions")
+    @PreAuthorize("hasAuthority('recruit:agent:invoke')")
     public R<List<AgentDtos.SessionVO>> sessions() {
         return R.ok(chatService.sessions());
     }
 
     @GetMapping("/sessions/{sessionNo}/messages")
+    @PreAuthorize("hasAuthority('recruit:agent:invoke')")
     public R<List<AgentDtos.MessageVO>> messages(@PathVariable String sessionNo) {
         return R.ok(chatService.messages(sessionNo));
     }

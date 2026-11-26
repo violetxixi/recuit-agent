@@ -63,7 +63,9 @@ public class AgentToolService {
         tool.setToolName(request.toolName());
         tool.setDescription(request.description());
         tool.setModule(request.module());
-        tool.setToolType(StringUtils.hasText(tool.getToolType()) ? tool.getToolType() : "BUILTIN");
+        tool.setToolType(StringUtils.hasText(request.toolType())
+                ? request.toolType().toUpperCase()
+                : (StringUtils.hasText(tool.getToolType()) ? tool.getToolType() : "BUILTIN"));
         tool.setRiskLevel(risk.name());
         tool.setParamSchema(request.paramSchema());
         tool.setRequiredPermission(request.requiredPermission());

@@ -2,7 +2,10 @@
   <div class="page-card">
     <div class="page-header">
       <h3 class="page-title">邮箱账户</h3>
-      <el-button type="primary" @click="openCreate">授权邮箱</el-button>
+      <div>
+        <el-button @click="oauth">OAuth2 授权</el-button>
+        <el-button type="primary" @click="openCreate">授权邮箱</el-button>
+      </div>
     </div>
     <el-table :data="rows" v-loading="loading" border>
       <el-table-column prop="id" label="ID" width="70" />
@@ -88,6 +91,11 @@ function emptyForm() {
     password: '',
     status: 'ENABLED'
   }
+}
+
+async function oauth() {
+  const data = await accountApi.oauthUrl()
+  window.open(data.url, '_blank')
 }
 
 async function load() {

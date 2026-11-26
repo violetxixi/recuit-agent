@@ -37,7 +37,8 @@ public final class InvitationDtos {
                                LocalDateTime interviewTime, String interviewMode, String location,
                                String interviewer, String status, String approvalComment,
                                LocalDateTime sentTime, Integer retryCount, String lastError,
-                               LocalDateTime createTime, String icsContent) {
+                               LocalDateTime createTime, String icsContent,
+                               String confirmToken, String responseStatus) {
     }
 
     public record SendResult(Long invitationId, String status, String message) {

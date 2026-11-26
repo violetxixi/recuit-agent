@@ -6,8 +6,23 @@
     </div>
     <div class="toolbar">
       <el-input v-model="query.keyword" placeholder="主题/正文关键词" clearable style="width: 220px" @keyup.enter="search" />
-      <el-select v-model="query.classifyStatus" placeholder="分类状态" clearable style="width: 170px" @change="search">
+      <el-select v-model="query.classifyStatus" placeholder="分类状态" clearable style="width: 150px" @change="search">
         <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
+      </el-select>
+      <el-input v-model="query.fromAddr" placeholder="发件人" clearable style="width: 160px" @keyup.enter="search" />
+      <el-date-picker
+        v-model="dateRange"
+        type="daterange"
+        value-format="YYYY-MM-DD"
+        start-placeholder="开始日期"
+        end-placeholder="结束日期"
+        style="width: 240px"
+        @change="search"
+      />
+      <el-input v-model="query.tag" placeholder="标签" clearable style="width: 120px" @keyup.enter="search" />
+      <el-select v-model="query.hasAttachment" placeholder="附件" clearable style="width: 110px" @change="search">
+        <el-option label="有附件" value="1" />
+        <el-option label="无附件" value="0" />
       </el-select>
       <el-button type="primary" @click="search">查询</el-button>
       <el-button @click="reset">重置</el-button>
@@ -23,6 +38,11 @@
       </el-table-column>
       <el-table-column prop="classifyConfidence" label="置信度" width="90" />
       <el-table-column prop="jobTitle" label="投递岗位" min-width="130" />
+      <el-table-column label="标签" width="150">
+        <template #default="{ row }">
+          <el-tag v-for="tag in row.tags || []" :key="tag" size="small" class="tag-item">{{ tag }}</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="操作" width="190" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
@@ -60,6 +80,13 @@
           <div v-for="att in detail.attachments" :key="att.id" class="attachment-row">
             <span>{{ att.fileName }}（{{ att.fileSize }} B）</span>
             <el-button link type="primary" @click="download(att)">下载</el-button>
+          </div>
+        </div>
+        <div class="detail-block">
+          <h4>人工标签</h4>
+          <div class="tag-editor">
+            <el-input v-model="tagInput" placeholder="多个标签用逗号分隔，如：高优,待跟进" />
+            <el-button type="primary" @click="saveTags">保存标签</el-button>
           </div>
         </div>
         <div class="detail-block">
@@ -122,12 +149,19 @@ const drawerVisible = ref(false)
 const detail = ref(null)
 const classifyVisible = ref(false)
 const classifyForm = reactive({ id: null, classifyStatus: 'RESUME', jobId: null, reason: '' })
-const query = reactive({ keyword: '', classifyStatus: '', pageNum: 1, pageSize: 10 })
+const query = reactive({ keyword: '', classifyStatus: '', fromAddr: '', tag: '', hasAttachment: '', pageNum: 1, pageSize: 10 })
+const dateRange = ref([])
+const tagInput = ref('')
 
 async function load() {
   loading.value = true
   try {
-    const data = await mailApi.page(query)
+    const params = { ...query }
+    if (dateRange.value && dateRange.value.length === 2) {
+      params.startTime = `${dateRange.value[0]} 00:00:00`
+      params.endTime = `${dateRange.value[1]} 23:59:59`
+    }
+    const data = await mailApi.page(params)
     rows.value = data.rows
     total.value = data.total
   } finally {
@@ -143,13 +177,26 @@ function search() {
 function reset() {
   query.keyword = ''
   query.classifyStatus = ''
+  query.fromAddr = ''
+  query.tag = ''
+  query.hasAttachment = ''
+  dateRange.value = []
   query.pageNum = 1
   load()
 }
 
 async function openDetail(row) {
   detail.value = await mailApi.detail(row.id)
+  tagInput.value = (detail.value.mail.tags || []).join(',')
   drawerVisible.value = true
+}
+
+async function saveTags() {
+  const tags = tagInput.value.split(/[,，]/).map((item) => item.trim()).filter(Boolean)
+  await mailApi.updateTags(detail.value.mail.id, tags)
+  ElMessage.success('标签已保存')
+  detail.value.mail.tags = tags
+  load()
 }
 
 function openClassify(row) {
@@ -206,6 +253,13 @@ onMounted(load)
 </script>
 
 <style scoped>
+.tag-item {
+  margin-right: 4px;
+}
+.tag-editor {
+  display: flex;
+  gap: 8px;
+}
 .attachment-row {
   display: flex;
   justify-content: space-between;

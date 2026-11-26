@@ -2,6 +2,7 @@ package com.recruit.app.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.recruit.app.event.ApprovalRequestedEvent;
 import com.recruit.common.api.PageResult;
 import com.recruit.common.exception.BizException;
 import com.recruit.common.exception.ErrorCode;
@@ -27,6 +28,7 @@ import com.recruit.infra.mapper.ToolInvocationMapper;
 import com.recruit.infra.redis.RateLimiter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -68,6 +70,9 @@ public class ToolInvocationService {
     private final InvitationService invitationService;
     private final RateLimiter rateLimiter;
     private final AuditService auditService;
+    private final ApplicationEventPublisher eventPublisher;
+    private final McpInvokeService mcpInvokeService;
+    private final RecruitMetrics recruitMetrics;
 
     public AgentDtos.InvokeResult invoke(AgentDtos.InvokeRequest request) {
         LoginUser user = SecurityUtils.requireUser();
@@ -96,6 +101,10 @@ public class ToolInvocationService {
             invocation.setApprovalCount(0);
             invocation.setApprovalDeadline(LocalDateTime.now().plusHours(timeoutHours));
             invocationMapper.insert(invocation);
+            eventPublisher.publishEvent(new ApprovalRequestedEvent("TOOL", invocation.getId(),
+                    "工具调用审批：" + tool.getToolName(), risk.name(),
+                    risk.needsDualApproval() ? "DUAL" : "SINGLE", user.getUserId(),
+                    invocation.getApprovalDeadline()));
             auditService.record("TOOL_INVOKE", "INVOKE", "AGENT_TOOL", tool.getToolCode(),
                     STATUS_WAIT_APPROVAL, params, null);
             return new AgentDtos.InvokeResult(invocation.getId(), STATUS_WAIT_APPROVAL, risk.name(),
@@ -218,6 +227,7 @@ public class ToolInvocationService {
     private AgentDtos.InvokeResult doExecute(ToolInvocation invocation, RiskLevel risk) {
         Map<String, Object> params = JsonUtil.toMap(invocation.getParamsMasked());
         long start = System.currentTimeMillis();
+        recruitMetrics.toolInvoked(risk.name());
         try {
             Object result = dispatch(invocation.getToolCode(), params);
             String json = JsonUtil.safeJson(result);
@@ -252,11 +262,15 @@ public class ToolInvocationService {
     }
 
     private Object dispatch(String toolCode, Map<String, Object> p) {
+        if (toolCode != null && toolCode.startsWith("mcp.")) {
+            return mcpInvokeService.call(toolCode, p);
+        }
         return switch (toolCode) {
             case "recruit.mail.search" -> mailMessageService.page(new MailDtos.MailQuery(
                     str(p, "keyword"), str(p, "classifyStatus"), longVal(p, "jobId"), str(p, "fromAddr"),
                     str(p, "dateFrom"), str(p, "dateTo"), 1,
-                    Math.min(intVal(p, "pageSize", intVal(p, "limit", 20)), 50)));
+                    Math.min(intVal(p, "pageSize", intVal(p, "limit", 20)), 50),
+                    str(p, "tag"), str(p, "hasAttachment")));
             case "recruit.mail.detail" -> mailMessageService.detail(requireLong(p, "mailId"));
             case "recruit.resume.get" -> resumeParseService.detail(resolveResumeId(p));
             case "recruit.candidate.search" -> searchCandidates(p);

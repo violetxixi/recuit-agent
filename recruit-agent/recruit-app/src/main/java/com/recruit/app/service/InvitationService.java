@@ -2,6 +2,7 @@ package com.recruit.app.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.recruit.app.event.ApprovalRequestedEvent;
 import com.recruit.common.api.PageResult;
 import com.recruit.common.crypto.AesCipher;
 import com.recruit.common.exception.BizException;
@@ -10,6 +11,7 @@ import com.recruit.common.security.LoginUser;
 import com.recruit.common.security.SecurityUtils;
 import com.recruit.common.util.IdGen;
 import com.recruit.common.util.MaskUtil;
+import com.recruit.domain.dto.BatchDtos;
 import com.recruit.domain.dto.InvitationDtos;
 import com.recruit.domain.entity.Blacklist;
 import com.recruit.domain.entity.Candidate;
@@ -32,6 +34,7 @@ import com.recruit.infra.mapper.MailMessageMapper;
 import com.recruit.infra.mapper.ResumeMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -70,6 +73,9 @@ public class InvitationService {
     private final MatchService matchService;
     private final ConfigService configService;
     private final AuditService auditService;
+    private final ApplicationEventPublisher eventPublisher;
+    private final MailOAuthService mailOAuthService;
+    private final RecruitMetrics recruitMetrics;
 
     @Transactional
     public InvitationDtos.InvitationVO draft(InvitationDtos.DraftRequest request) {
@@ -132,6 +138,7 @@ public class InvitationService {
         invitation.setVersion(0);
         invitation.setIcsContent(buildIcs(subject, body, interviewTime, location, toEmail, 0L));
         invitation.setUnsubscribeToken(IdGen.token());
+        invitation.setConfirmToken(IdGen.token());
         invitation.setCreateBy(user.getUserId());
         invitation.setUpdateBy(user.getUserId());
         invitation.setCreateTime(LocalDateTime.now());
@@ -189,6 +196,10 @@ public class InvitationService {
         invitation.setStatus(InvitationStatus.PENDING_APPROVAL.name());
         invitation.setUpdateBy(SecurityUtils.userId());
         invitationMapper.updateById(invitation);
+        int timeoutHours = configService.getInt("approval.timeout.hours", 24);
+        eventPublisher.publishEvent(new ApprovalRequestedEvent("INVITATION", id,
+                "面试邀约审批：" + invitation.getSubject(), "L2", "SINGLE",
+                SecurityUtils.userId(), LocalDateTime.now().plusHours(timeoutHours)));
         auditService.record("INVITATION", "SUBMIT", "INVITATION", String.valueOf(id),
                 "SUCCESS", null, null);
         return toVo(invitation);
@@ -238,13 +249,17 @@ public class InvitationService {
         }
         invitation.setAccountId(account.getId());
         invitation.setStatus(InvitationStatus.SENDING.name());
+        if (!StringUtils.hasText(invitation.getConfirmToken())) {
+            invitation.setConfirmToken(IdGen.token());
+        }
         invitationMapper.updateById(invitation);
 
         try {
+            String credential = mailOAuthService.credential(account);
             String messageId = mailGateway.send(account.getImapHost(), account.getAccountEmail(),
-                    aesCipher.decrypt(account.getPasswordEnc()), account.getAccountEmail(),
-                    account.getDisplayName(), invitation.getToEmail(), invitation.getSubject(),
-                    invitation.getBodySnapshot(), invitation.getIcsContent());
+                    credential, account.getAccountEmail(), account.getDisplayName(),
+                    invitation.getToEmail(), invitation.getSubject(), invitation.getBodySnapshot(),
+                    invitation.getIcsContent(), "OAUTH2".equalsIgnoreCase(account.getAuthType()));
             invitation.setStatus(InvitationStatus.SENT.name());
             invitation.setSmtpMessageId(messageId);
             invitation.setSentTime(LocalDateTime.now());
@@ -253,11 +268,13 @@ public class InvitationService {
             invitationMapper.updateById(invitation);
             auditService.record("INVITATION", "SEND", "INVITATION", String.valueOf(id),
                     "SUCCESS", Map.of("to", invitation.getToEmail()), null);
+            recruitMetrics.inviteSent(true);
             return new InvitationDtos.SendResult(id, invitation.getStatus(), "发送成功");
         } catch (Exception e) {
             handleSendFailure(invitation, e);
             auditService.record("INVITATION", "SEND", "INVITATION", String.valueOf(id),
                     "FAILED", Map.of("to", invitation.getToEmail()), e.getMessage());
+            recruitMetrics.inviteSent(false);
             return new InvitationDtos.SendResult(id, invitation.getStatus(), "发送失败：" + e.getMessage());
         }
     }
@@ -284,6 +301,69 @@ public class InvitationService {
             }
         }
         return success;
+    }
+
+    /**
+     * 批量创建邀约草稿：逐条独立执行，单条失败不阻断其余记录。
+     */
+    public BatchDtos.BatchDraftResult createBatch(BatchDtos.BatchDraftRequest request) {
+        int threshold = configService.getInt("invite.batch.threshold", 20);
+        if (request.matchIds().size() > threshold
+                && !SecurityUtils.hasPermission("recruit:invitation:batch")) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "批量创建超过 " + threshold + " 条需要 recruit:invitation:batch 权限");
+        }
+        List<Long> ids = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        for (Long matchId : request.matchIds()) {
+            try {
+                InvitationDtos.InvitationVO vo = draft(new InvitationDtos.DraftRequest(matchId,
+                        request.interviewTime(), request.interviewMode(), request.location(),
+                        request.interviewer(), request.templateId()));
+                ids.add(vo.id());
+            } catch (Exception e) {
+                errors.add("匹配 " + matchId + "：" + e.getMessage());
+            }
+        }
+        auditService.record("INVITATION", "BATCH_DRAFT", "INVITATION", null, "SUCCESS",
+                Map.of("success", ids.size(), "failed", errors.size()), null);
+        return new BatchDtos.BatchDraftResult(ids.size(), errors.size(), ids, errors);
+    }
+
+    /**
+     * 批量发送：超过阈值必须二次确认且具备批量权限（SSD C6 / 9.3）。
+     */
+    public BatchDtos.BatchSendResult sendBatch(BatchDtos.BatchSendRequest request) {
+        int threshold = configService.getInt("invite.batch.threshold", 20);
+        if (request.invitationIds().size() > threshold) {
+            if (!SecurityUtils.hasPermission("recruit:invitation:batch")) {
+                throw new BizException(ErrorCode.FORBIDDEN,
+                        "批量发送超过 " + threshold + " 封需要 recruit:invitation:batch 权限");
+            }
+            if (!request.confirm()) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "批量发送需要二次确认");
+            }
+        }
+        List<BatchDtos.BatchSendItem> items = new ArrayList<>();
+        int sent = 0;
+        int failed = 0;
+        for (Long id : request.invitationIds()) {
+            try {
+                InvitationDtos.SendResult result = send(id);
+                if (InvitationStatus.SENT.name().equals(result.status())) {
+                    sent++;
+                } else {
+                    failed++;
+                }
+                items.add(new BatchDtos.BatchSendItem(id, result.status(), result.message()));
+            } catch (Exception e) {
+                failed++;
+                items.add(new BatchDtos.BatchSendItem(id, "FAILED", e.getMessage()));
+            }
+        }
+        auditService.record("INVITATION", "BATCH_SEND", "INVITATION", null, "SUCCESS",
+                Map.of("total", request.invitationIds().size(), "sent", sent, "failed", failed), null);
+        return new BatchDtos.BatchSendResult(request.invitationIds().size(), sent, failed, items);
     }
 
     @Transactional
@@ -557,7 +637,8 @@ public class InvitationService {
                 invitation.getSubject(), invitation.getInterviewTime(), invitation.getInterviewMode(),
                 invitation.getLocation(), invitation.getInterviewer(), invitation.getStatus(),
                 invitation.getApprovalComment(), invitation.getSentTime(), invitation.getRetryCount(),
-                invitation.getLastError(), invitation.getCreateTime(), invitation.getIcsContent());
+                invitation.getLastError(), invitation.getCreateTime(), invitation.getIcsContent(),
+                invitation.getConfirmToken(), invitation.getResponseStatus());
     }
 
     private String truncate(String message) {

@@ -1,5 +1,6 @@
 package com.recruit.job;
 
+import com.recruit.app.service.ApprovalService;
 import com.recruit.app.service.InvitationService;
 import com.recruit.app.service.ToolInvocationService;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +18,7 @@ public class CompensationJob {
 
     private final InvitationService invitationService;
     private final ToolInvocationService toolInvocationService;
+    private final ApprovalService approvalService;
 
     @Scheduled(fixedDelay = 60_000L, initialDelay = 30_000L)
     public void retryInvitations() {
@@ -33,12 +35,20 @@ public class CompensationJob {
     @Scheduled(fixedDelay = 300_000L, initialDelay = 60_000L)
     public void expireApprovals() {
         try {
-            int expired = toolInvocationService.expireDue();
-            if (expired > 0) {
-                log.info("工具审批超时 {} 条", expired);
+            int toolExpired = toolInvocationService.expireDue();
+            if (toolExpired > 0) {
+                log.info("工具审批超时 {} 条", toolExpired);
             }
         } catch (Exception e) {
-            log.warn("审批超时任务失败: {}", e.getMessage());
+            log.warn("工具审批超时任务失败: {}", e.getMessage());
+        }
+        try {
+            int approvalExpired = approvalService.expireDue();
+            if (approvalExpired > 0) {
+                log.info("统一审批超时 {} 条", approvalExpired);
+            }
+        } catch (Exception e) {
+            log.warn("统一审批超时任务失败: {}", e.getMessage());
         }
     }
 }

@@ -3,6 +3,7 @@ package com.recruit.web.controller;
 import com.recruit.app.service.InvitationService;
 import com.recruit.common.api.PageResult;
 import com.recruit.common.api.R;
+import com.recruit.domain.dto.BatchDtos;
 import com.recruit.domain.dto.InvitationDtos;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -32,6 +33,20 @@ public class InvitationController {
     @PreAuthorize("hasAuthority('recruit:invitation:draft')")
     public R<InvitationDtos.InvitationVO> draft(@Valid @RequestBody InvitationDtos.DraftRequest request) {
         return R.ok(invitationService.draft(request));
+    }
+
+    @PostMapping("/invitations/batch-draft")
+    @PreAuthorize("hasAuthority('recruit:invitation:draft')")
+    public R<BatchDtos.BatchDraftResult> batchDraft(
+            @Valid @RequestBody BatchDtos.BatchDraftRequest request) {
+        return R.ok(invitationService.createBatch(request));
+    }
+
+    @PostMapping("/invitations/batch-send")
+    @PreAuthorize("hasAuthority('recruit:invitation:send')")
+    public R<BatchDtos.BatchSendResult> batchSend(
+            @Valid @RequestBody BatchDtos.BatchSendRequest request) {
+        return R.ok(invitationService.sendBatch(request));
     }
 
     @GetMapping("/invitations")

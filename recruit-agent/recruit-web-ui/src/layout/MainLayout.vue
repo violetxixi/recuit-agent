@@ -7,6 +7,9 @@
         <el-menu-item index="/mails">邮件监理</el-menu-item>
         <el-menu-item index="/matches">岗位与匹配</el-menu-item>
         <el-menu-item index="/invitations">面试邀约</el-menu-item>
+        <el-menu-item index="/approvals">审批中心</el-menu-item>
+        <el-menu-item index="/agent/chat">Agent 对话</el-menu-item>
+        <el-menu-item index="/agent/tools">Agent 治理</el-menu-item>
       </el-menu>
     </el-aside>
     <el-container>

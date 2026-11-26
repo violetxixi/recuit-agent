@@ -2,15 +2,22 @@
   <div class="page-card">
     <div class="page-header">
       <h3 class="page-title">面试邀约</h3>
-      <el-button type="primary" @click="openDraft">新建邀约</el-button>
+      <div>
+        <el-button @click="openBatchDraft">批量创建</el-button>
+        <el-button type="primary" @click="openDraft">新建邀约</el-button>
+      </div>
     </div>
     <div class="toolbar">
       <el-select v-model="query.status" placeholder="状态" clearable style="width: 180px" @change="search">
         <el-option v-for="item in statusOptions" :key="item" :label="item" :value="item" />
       </el-select>
       <el-button type="primary" @click="search">查询</el-button>
+      <el-button type="success" :disabled="!selection.length" :loading="batchSending" @click="sendSelected">
+        批量发送（{{ selection.length }}）
+      </el-button>
     </div>
-    <el-table :data="rows" v-loading="loading" border>
+    <el-table :data="rows" v-loading="loading" border @selection-change="onSelectionChange">
+      <el-table-column type="selection" width="46" />
       <el-table-column prop="candidateName" label="候选人" min-width="100" />
       <el-table-column prop="jobTitle" label="岗位" min-width="150" />
       <el-table-column prop="toEmail" label="收件邮箱" min-width="180" />
@@ -22,9 +29,18 @@
         </template>
       </el-table-column>
       <el-table-column prop="approvalComment" label="审批意见" min-width="140" show-overflow-tooltip />
-      <el-table-column label="操作" width="260" fixed="right">
+      <el-table-column label="候选人反馈" width="130">
+        <template #default="{ row }">
+          <el-tag v-if="row.responseStatus" size="small" :type="row.responseStatus === 'ACCEPTED' ? 'success' : 'warning'">
+            {{ responseText(row.responseStatus) }}
+          </el-tag>
+          <span v-else class="muted">-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="preview(row)">预览</el-button>
+          <el-button v-if="row.confirmToken" link @click="copyConfirm(row)">确认链接</el-button>
           <el-button v-if="row.status === 'DRAFT'" link type="primary" @click="submit(row)">提交审批</el-button>
           <el-button v-if="row.status === 'PENDING_APPROVAL'" link type="warning" @click="openApprove(row)">
             审批
@@ -90,6 +106,44 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="batchDraftVisible" title="批量创建邀约" width="560px">
+      <el-form :model="batchDraftForm" label-width="100px">
+        <el-form-item label="匹配记录 ID" required>
+          <el-input
+            v-model="batchDraftForm.matchIdsText"
+            type="textarea"
+            :rows="3"
+            placeholder="多个 ID 用逗号或换行分隔，例如：1,2,3"
+          />
+        </el-form-item>
+        <el-form-item label="面试时间" required>
+          <el-date-picker
+            v-model="batchDraftForm.interviewTime"
+            type="datetime"
+            value-format="YYYY-MM-DD HH:mm"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="面试方式">
+          <el-select v-model="batchDraftForm.interviewMode" style="width: 100%">
+            <el-option label="视频面试" value="VIDEO" />
+            <el-option label="现场面试" value="ONSITE" />
+            <el-option label="电话面试" value="PHONE" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="地点/链接">
+          <el-input v-model="batchDraftForm.location" />
+        </el-form-item>
+        <el-form-item label="面试官">
+          <el-input v-model="batchDraftForm.interviewer" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchDraftVisible = false">取消</el-button>
+        <el-button type="primary" @click="submitBatchDraft">创建</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="approveVisible" title="审批邀约" width="420px">
       <el-radio-group v-model="approveForm.action">
         <el-radio-button label="APPROVE">通过</el-radio-button>
@@ -135,6 +189,84 @@ const previewData = ref(null)
 const draftForm = reactive({})
 const approveForm = reactive({ id: null, action: 'APPROVE', comment: '' })
 const query = reactive({ status: '', pageNum: 1, pageSize: 10 })
+const selection = ref([])
+const batchSending = ref(false)
+const batchDraftVisible = ref(false)
+const batchDraftForm = reactive({
+  matchIdsText: '', interviewTime: '', interviewMode: 'VIDEO', location: '', interviewer: ''
+})
+
+function responseText(status) {
+  return {
+    PENDING: '待确认',
+    ACCEPTED: '已参加',
+    DECLINED: '已婉拒',
+    RESCHEDULE_REQUESTED: '申请改期'
+  }[status] || status
+}
+
+function onSelectionChange(items) {
+  selection.value = items
+}
+
+function openBatchDraft() {
+  Object.assign(batchDraftForm, {
+    matchIdsText: '', interviewTime: '', interviewMode: 'VIDEO', location: '', interviewer: ''
+  })
+  batchDraftVisible.value = true
+}
+
+async function submitBatchDraft() {
+  const matchIds = batchDraftForm.matchIdsText
+    .split(/[\s,，]+/)
+    .map((item) => Number(item))
+    .filter((item) => Number.isFinite(item) && item > 0)
+  if (!matchIds.length || !batchDraftForm.interviewTime) {
+    ElMessage.warning('请填写匹配记录 ID 和面试时间')
+    return
+  }
+  const result = await invitationApi.batchDraft({
+    matchIds,
+    interviewTime: batchDraftForm.interviewTime,
+    interviewMode: batchDraftForm.interviewMode,
+    location: batchDraftForm.location,
+    interviewer: batchDraftForm.interviewer
+  })
+  if (result.failed) {
+    ElMessage.warning(`成功 ${result.success} 条，失败 ${result.failed} 条`)
+  } else {
+    ElMessage.success(`已创建 ${result.success} 条草稿`)
+  }
+  batchDraftVisible.value = false
+  load()
+}
+
+async function sendSelected() {
+  const ids = selection.value.map((item) => item.id)
+  try {
+    await ElMessageBox.confirm(`确认发送选中的 ${ids.length} 封邀约？`, '批量发送', { type: 'warning' })
+  } catch (e) {
+    return
+  }
+  batchSending.value = true
+  try {
+    const result = await invitationApi.batchSend({ invitationIds: ids, confirm: true })
+    ElMessage.success(`发送完成：成功 ${result.sent}，失败 ${result.failed}`)
+    load()
+  } finally {
+    batchSending.value = false
+  }
+}
+
+async function copyConfirm(row) {
+  const link = `${window.location.origin}/confirm/${row.confirmToken}`
+  try {
+    await navigator.clipboard.writeText(link)
+    ElMessage.success('确认链接已复制')
+  } catch (e) {
+    ElMessage.info(link)
+  }
+}
 
 async function load() {
   loading.value = true

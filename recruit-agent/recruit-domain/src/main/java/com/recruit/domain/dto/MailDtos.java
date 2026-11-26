@@ -51,13 +51,18 @@ public final class MailDtos {
     }
 
     public record MailQuery(String keyword, String classifyStatus, Long jobId, String fromAddr,
-                            String startTime, String endTime, Integer pageNum, Integer pageSize) {
+                            String startTime, String endTime, Integer pageNum, Integer pageSize,
+                            String tag, String hasAttachment) {
     }
 
     public record MailVO(Long id, Long accountId, String subject, String fromAddr, String fromName,
                          LocalDateTime receivedTime, String hasAttachment, String classifyStatus,
                          BigDecimal classifyConfidence, String classifyReason, Long jobId,
-                         String jobTitle, Long candidateId, Long resumeId, boolean canParse) {
+                         String jobTitle, Long candidateId, Long resumeId, boolean canParse,
+                         List<String> tags) {
+    }
+
+    public record TagUpdateRequest(List<String> tags) {
     }
 
     public record AttachmentVO(Long id, String fileName, String fileExt, String mimeType,

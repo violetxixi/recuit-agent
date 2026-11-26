@@ -31,15 +31,19 @@ public class AuthService {
     private final JwtTokenProvider tokenProvider;
     private final UserAuthService userAuthService;
     private final PasswordEncoder passwordEncoder;
+    private final LoginGuard loginGuard;
 
     @Transactional
     public AuthDtos.TokenResponse login(AuthDtos.LoginRequest request, String ip) {
+        loginGuard.check(request.username(), ip);
         User user = userMapper.selectOne(new LambdaQueryWrapper<User>()
                 .eq(User::getUsername, request.username())
                 .eq(User::getDelFlag, "0"));
         if (user == null || !"ENABLED".equals(user.getStatus()) || !matches(request.password(), user)) {
+            loginGuard.onFailure(request.username());
             throw new BizException(ErrorCode.RECRUIT_LOGIN_FAILED);
         }
+        loginGuard.onSuccess(request.username());
         user.setLastLoginTime(LocalDateTime.now());
         user.setLastLoginIp(ip);
         userMapper.updateById(user);

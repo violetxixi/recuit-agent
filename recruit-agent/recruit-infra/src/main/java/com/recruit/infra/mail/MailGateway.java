@@ -69,6 +69,11 @@ public class MailGateway {
         }
         List<FetchedMail> result = new ArrayList<>();
         Properties props = imapProps(account.getImapHost(), account.getImapPort(), "1".equals(account.getImapSsl()));
+        boolean oauth2 = "OAUTH2".equalsIgnoreCase(account.getAuthType());
+        if (oauth2) {
+            props.put("mail.imaps.auth.mechanisms", "XOAUTH2");
+            props.put("mail.imap.auth.mechanisms", "XOAUTH2");
+        }
         Session session = Session.getInstance(props);
         try (Store store = session.getStore("imaps")) {
             store.connect(account.getImapHost(), account.getImapPort(), account.getAccountEmail(), password);
@@ -105,6 +110,14 @@ public class MailGateway {
      */
     public String send(String imapHost, String username, String password, String from, String fromName,
                        String to, String subject, String html, String icsContent) {
+        return send(imapHost, username, password, from, fromName, to, subject, html, icsContent, false);
+    }
+
+    /**
+     * @param oauth2 true 时 password 参数为 OAuth2 access token，使用 XOAUTH2 认证
+     */
+    public String send(String imapHost, String username, String password, String from, String fromName,
+                       String to, String subject, String html, String icsContent, boolean oauth2) {
         if (fake) {
             String messageId = "<fake-smtp-" + UUID.randomUUID() + "@recruit.local>";
             log.info("[FAKE SMTP] to={}, subject={}, messageId={}", to, subject, messageId);
@@ -118,6 +131,9 @@ public class MailGateway {
         props.put("mail.smtp.ssl.enable", "true");
         props.put("mail.smtp.connectiontimeout", String.valueOf(connectTimeout));
         props.put("mail.smtp.timeout", String.valueOf(readTimeout));
+        if (oauth2) {
+            props.put("mail.smtp.auth.mechanisms", "XOAUTH2");
+        }
         Session session = Session.getInstance(props);
         try {
             MimeMessage message = new MimeMessage(session);

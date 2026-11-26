@@ -1,13 +1,14 @@
 package com.recruit.app.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.recruit.common.crypto.AesCipher;
 import com.recruit.common.util.MaskUtil;
+import com.recruit.domain.entity.Invitation;
 import com.recruit.domain.entity.MailAccount;
 import com.recruit.domain.entity.MailAttachment;
 import com.recruit.domain.entity.MailMessage;
 import com.recruit.domain.enums.MailStatus;
 import com.recruit.infra.mail.MailGateway;
+import com.recruit.infra.mapper.InvitationMapper;
 import com.recruit.infra.mapper.MailAccountMapper;
 import com.recruit.infra.mapper.MailAttachmentMapper;
 import com.recruit.infra.mapper.MailMessageMapper;
@@ -19,7 +20,10 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 邮件同步：增量拉取 → 附件落库 → 分类 → 触发解析。
@@ -37,10 +41,15 @@ public class MailSyncService {
     private final MailClassifyService classifyService;
     private final ResumeParseService resumeParseService;
     private final StorageService storageService;
-    private final AesCipher aesCipher;
     private final ConfigService configService;
     private final TaskService taskService;
+    private final MailOAuthService mailOAuthService;
+    private final InvitationMapper invitationMapper;
+    private final AuditService auditService;
+    private final RecruitMetrics recruitMetrics;
     private final Executor recruitExecutor;
+
+    private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
 
     public void syncAsync(Long accountId, Long taskId) {
         recruitExecutor.execute(() -> {
@@ -62,7 +71,7 @@ public class MailSyncService {
             throw new IllegalStateException("邮箱账户不存在");
         }
         try {
-            String password = aesCipher.decrypt(account.getPasswordEnc());
+            String password = mailOAuthService.credential(account);
             int batch = configService.getInt("mail.sync.batch.size", 50);
             long lastUid = account.getLastUid() == null ? 0L : account.getLastUid();
             List<MailGateway.FetchedMail> mails = mailGateway.fetch(account, password, lastUid, batch);
@@ -81,6 +90,7 @@ public class MailSyncService {
             account.setLastSyncStatus("SUCCESS");
             account.setLastError(null);
             mailAccountMapper.updateById(account);
+            recruitMetrics.mailFetched(fetched);
             return fetched;
         } catch (Exception e) {
             account.setLastSyncTime(LocalDateTime.now());
@@ -152,7 +162,50 @@ public class MailSyncService {
                 log.warn("邮件 {} 简历解析失败: {}", mail.getId(), e.getMessage());
             }
         }
+        handleBounce(mail);
         return true;
+    }
+
+    /**
+     * 退信识别：命中退信特征时，将对应邀约标记为 BOUNCED（M1.5 送达率治理）。
+     */
+    private void handleBounce(MailMessage mail) {
+        String from = mail.getFromAddr() == null ? "" : mail.getFromAddr().toLowerCase(Locale.ROOT);
+        String subject = mail.getSubject() == null ? "" : mail.getSubject().toLowerCase(Locale.ROOT);
+        boolean bounce = from.contains("mailer-daemon") || from.contains("postmaster")
+                || subject.contains("undelivered") || subject.contains("delivery status")
+                || subject.contains("mail delivery failed") || subject.contains("退信");
+        if (!bounce) {
+            return;
+        }
+        String email = firstEmail(mail.getBodyText());
+        if (email == null) {
+            email = firstEmail(mail.getSubject());
+        }
+        if (email == null) {
+            return;
+        }
+        Invitation invitation = invitationMapper.selectOne(new LambdaQueryWrapper<Invitation>()
+                .eq(Invitation::getToEmail, email)
+                .eq(Invitation::getStatus, "SENT")
+                .orderByDesc(Invitation::getId)
+                .last("LIMIT 1"));
+        if (invitation == null) {
+            return;
+        }
+        invitation.setStatus("BOUNCED");
+        invitation.setLastError("邮件退信：" + mail.getSubject());
+        invitationMapper.updateById(invitation);
+        auditService.record("INVITATION", "BOUNCE", "INVITATION", String.valueOf(invitation.getId()),
+                "SUCCESS", Map.of("email", MaskUtil.maskEmail(email), "mailId", mail.getId()), null);
+    }
+
+    private String firstEmail(String text) {
+        if (text == null) {
+            return null;
+        }
+        Matcher matcher = EMAIL.matcher(text);
+        return matcher.find() ? matcher.group() : null;
     }
 
     private boolean isResumeCandidate(MailGateway.FetchedAttachment attachment) {

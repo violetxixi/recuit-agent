@@ -2,9 +2,11 @@ package com.recruit.app.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.recruit.common.api.PageResult;
 import com.recruit.common.exception.BizException;
 import com.recruit.common.exception.ErrorCode;
+import com.recruit.common.util.JsonUtil;
 import com.recruit.domain.dto.MailDtos;
 import com.recruit.domain.entity.Job;
 import com.recruit.domain.entity.MailAttachment;
@@ -51,6 +53,9 @@ public class MailMessageService {
                         .or().like(MailMessage::getBodyText, query.keyword()))
                 .ge(StringUtils.hasText(query.startTime()), MailMessage::getReceivedTime, query.startTime())
                 .le(StringUtils.hasText(query.endTime()), MailMessage::getReceivedTime, query.endTime())
+                .like(StringUtils.hasText(query.tag()), MailMessage::getTagsJson, query.tag())
+                .eq(StringUtils.hasText(query.hasAttachment()), MailMessage::getHasAttachment,
+                        query.hasAttachment())
                 .orderByDesc(MailMessage::getReceivedTime);
         Page<MailMessage> page = mailMessageMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
         List<MailDtos.MailVO> rows = page.getRecords().stream().map(this::toVo).toList();
@@ -89,6 +94,22 @@ public class MailMessageService {
             resumeParseService.parseMail(mail.getId(), null);
         }
         return toVo(requireMail(id));
+    }
+
+    @Transactional
+    public MailDtos.MailVO updateTags(Long id, MailDtos.TagUpdateRequest request) {
+        MailMessage mail = requireMail(id);
+        List<String> tags = request.tags() == null ? List.of() : request.tags().stream()
+                .filter(StringUtils::hasText)
+                .map(String::trim)
+                .distinct()
+                .limit(10)
+                .toList();
+        mailMessageMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<MailMessage>()
+                .eq(MailMessage::getId, mail.getId())
+                .set(MailMessage::getTagsJson, tags.isEmpty() ? null : JsonUtil.safeJson(tags)));
+        mail.setTagsJson(tags.isEmpty() ? null : JsonUtil.safeJson(tags));
+        return toVo(mail);
     }
 
     public byte[] downloadAttachment(Long attachmentId) {
@@ -134,6 +155,18 @@ public class MailMessageService {
         return new MailDtos.MailVO(mail.getId(), mail.getAccountId(), mail.getSubject(), mail.getFromAddr(),
                 mail.getFromName(), mail.getReceivedTime(), mail.getHasAttachment(), mail.getClassifyStatus(),
                 mail.getClassifyConfidence(), mail.getClassifyReason(), mail.getJobId(), jobTitle,
-                mail.getCandidateId(), resumeId, canParse);
+                mail.getCandidateId(), resumeId, canParse, parseTags(mail.getTagsJson()));
+    }
+
+    private List<String> parseTags(String json) {
+        if (!StringUtils.hasText(json)) {
+            return List.of();
+        }
+        try {
+            return JsonUtil.mapper().readValue(json, new TypeReference<List<String>>() {
+            });
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 }

@@ -36,7 +36,9 @@ INSERT INTO t_recruit_permission (id, perm_code, perm_name, perm_type, menu_id, 
  (1040, 'recruit:menu:invitation', '面试邀约',   'MENU', 1040, 0, '/invitations',   'Invitations',  'Calendar',   5, 'ENABLED'),
  (1060, 'recruit:menu:agent',      'Agent 治理', 'MENU', 1060, 0, '/agent/tools',   'AgentTools',   'Cpu',        6, 'ENABLED'),
  (1070, 'recruit:menu:task',       '任务中心',   'MENU', 1070, 0, '/tasks',         'Tasks',        'List',       7, 'ENABLED'),
- (1080, 'recruit:menu:audit',      '审计日志',   'MENU', 1080, 0, '/audit',         'Audit',        'Tickets',    8, 'ENABLED')
+ (1080, 'recruit:menu:audit',      '审计日志',   'MENU', 1080, 0, '/audit',         'Audit',        'Tickets',    8, 'ENABLED'),
+ (1050, 'recruit:menu:approval',   '审批中心',   'MENU', 1050, 0, '/approvals',     'Approvals',    'Stamp',      9, 'ENABLED'),
+ (1090, 'recruit:menu:agent-chat', 'Agent 对话', 'MENU', 1090, 0, '/agent/chat',    'AgentChat',    'ChatDotRound', 10, 'ENABLED')
 ON DUPLICATE KEY UPDATE perm_name = VALUES(perm_name), route_path = VALUES(route_path);
 
 INSERT INTO t_recruit_permission (id, perm_code, perm_name, perm_type, menu_id, parent_id, order_num, status) VALUES
@@ -99,7 +101,12 @@ INSERT INTO t_recruit_permission (id, perm_code, perm_name, perm_type, menu_id, 
 
  (1201, 'recruit:mcp:server:list', 'MCP Server 列表', 'BUTTON', 1060, 1060, 5, 'ENABLED'),
  (1202, 'recruit:mcp:edit',        'MCP 配置',        'BUTTON', 1060, 1060, 6, 'ENABLED'),
- (1203, 'recruit:mcp:log',         'MCP 调用日志',    'BUTTON', 1060, 1060, 7, 'ENABLED')
+ (1203, 'recruit:mcp:log',         'MCP 调用日志',    'BUTTON', 1060, 1060, 7, 'ENABLED'),
+
+ (1211, 'recruit:approval:list',   '查看审批',   'BUTTON', 1050, 1050, 1, 'ENABLED'),
+ (1212, 'recruit:approval:handle', '处理审批',   'BUTTON', 1050, 1050, 2, 'ENABLED'),
+ (1213, 'recruit:retention:purge', '数据留存清理','BUTTON', 1080, 1080, 10, 'ENABLED'),
+ (1214, 'recruit:resume:ocr',      'OCR 识别',   'BUTTON', 1020, 1020, 7, 'ENABLED')
 ON DUPLICATE KEY UPDATE perm_name = VALUES(perm_name);
 
 -- 角色权限：系统管理员 = 全部
@@ -119,7 +126,7 @@ WHERE perm_code IN (
  'recruit:menu:mail','recruit:menu:email','recruit:menu:resume','recruit:menu:match',
  'recruit:menu:invitation','recruit:menu:agent','recruit:menu:task','recruit:menu:audit',
  'recruit:mail:list','recruit:mail:sync','recruit:mail:edit',
- 'recruit:email:list','recruit:email:query',
+ 'recruit:email:list','recruit:email:query','recruit:email:edit',
  'recruit:resume:list','recruit:resume:query','recruit:resume:download','recruit:resume:confirm',
  'recruit:jd:list','recruit:jd:query',
  'recruit:match:run','recruit:match:list','recruit:match:query','recruit:match:decide','recruit:match:override',
@@ -127,7 +134,9 @@ WHERE perm_code IN (
  'recruit:invitation:approve','recruit:invitation:send','recruit:invitation:cancel',
  'recruit:template:list','recruit:blacklist:list',
  'recruit:agent:tool:list','recruit:agent:invoke','recruit:agent:approve',
- 'recruit:task:list','recruit:task:retry','recruit:audit:list');
+ 'recruit:task:list','recruit:task:retry','recruit:audit:list',
+ 'recruit:menu:approval','recruit:menu:agent-chat','recruit:approval:list','recruit:approval:handle',
+ 'recruit:invitation:batch');
 
 -- 招聘 HR 专员
 INSERT IGNORE INTO t_recruit_role_permission (role_id, permission_id)
@@ -142,7 +151,9 @@ WHERE perm_code IN (
  'recruit:match:run','recruit:match:list','recruit:match:query','recruit:match:decide',
  'recruit:invitation:list','recruit:invitation:query','recruit:invitation:draft',
  'recruit:invitation:send','recruit:invitation:cancel','recruit:template:list',
- 'recruit:agent:tool:list','recruit:agent:invoke','recruit:task:list');
+ 'recruit:agent:tool:list','recruit:agent:invoke','recruit:task:list',
+ 'recruit:menu:approval','recruit:menu:agent-chat','recruit:approval:list',
+ 'recruit:approval:handle','recruit:invitation:batch');
 
 -- Agent 运维
 INSERT IGNORE INTO t_recruit_role_permission (role_id, permission_id)
@@ -152,6 +163,7 @@ WHERE perm_code IN (
  'recruit:agent:tool:list','recruit:agent:tool:edit','recruit:agent:invoke','recruit:agent:approve',
  'recruit:mcp:server:list','recruit:mcp:edit','recruit:mcp:log',
  'recruit:task:list','recruit:task:retry',
+ 'recruit:menu:approval','recruit:approval:list','recruit:approval:handle',
  'recruit:audit:list','recruit:audit:query','recruit:config:query');
 
 -- 审计员（只读）
@@ -190,7 +202,11 @@ INSERT INTO t_recruit_config (id, config_key, config_value, value_type, group_co
  (24, 'retention.resume.months',         '12',      'INT',  'RESUME','简历原文保留月数', 'recruit:config:edit'),
  (25, 'retention.audit.months',          '36',      'INT',  'AGENT', '审计保留月数', 'recruit:config:edit'),
  (26, 'send.enabled',                    'true',    'BOOL', 'INVITE','全局发信开关', 'recruit:config:edit'),
- (27, 'sync.enabled',                    'true',    'BOOL', 'MAIL',  '全局同步开关', 'recruit:config:edit')
+ (27, 'sync.enabled',                    'true',    'BOOL', 'MAIL',  '全局同步开关', 'recruit:config:edit'),
+ (28, 'mail.oauth.enabled',              'false',   'BOOL', 'MAIL',  'OAuth2 邮箱授权开关', 'recruit:config:edit'),
+ (29, 'ocr.enabled',                     'false',   'BOOL', 'RESUME','图片简历 OCR 开关', 'recruit:config:edit'),
+ (30, 'retention.purge.batch',           '500',     'INT',  'AGENT', '留存清理单批条数', 'recruit:config:edit'),
+ (31, 'approval.timeout.hours',          '24',      'INT',  'AGENT', '审批超时（小时）', 'recruit:config:edit')
 ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), description = VALUES(description);
 
 -- ------------------------- 邀约模板 -------------------------
@@ -335,3 +351,14 @@ VALUES (1, 1, 1, 1, 1, 1, 'zhangsan@mail.com', '【面试邀请】Java 开发工
  '<p>张三 您好：</p><p>邀请您参加 Java 开发工程师岗位面试。</p>',
  DATE_ADD(NOW(3), INTERVAL 3 DAY), 'VIDEO', '腾讯会议 123-456', '招聘经理老王', 'DRAFT', 2)
 ON DUPLICATE KEY UPDATE subject = VALUES(subject);
+
+-- 已发送邀约（用于演示候选人只读确认页）
+INSERT INTO t_recruit_invitation
+ (id, match_id, candidate_id, job_id, account_id, template_id, to_email, subject, body_snapshot,
+  interview_time, interview_mode, location, interviewer, status, sent_time, confirm_token,
+  response_status, create_by)
+VALUES (2, 1, 1, 1, 1, 1, 'zhangsan@mail.com', '【面试邀请】Java 开发工程师 - 张三',
+ '<p>张三 您好：</p><p>邀请您参加 Java 开发工程师岗位面试，请确认是否参加。</p>',
+ DATE_ADD(NOW(3), INTERVAL 4 DAY), 'VIDEO', '腾讯会议 123-456', '招聘经理老王', 'SENT',
+ DATE_SUB(NOW(3), INTERVAL 1 HOUR), 'demo-confirm-token-0001', 'PENDING', 2)
+ON DUPLICATE KEY UPDATE subject = VALUES(subject), confirm_token = VALUES(confirm_token);

@@ -19,6 +19,8 @@ public enum ErrorCode {
     SERVICE_UNAVAILABLE(503, "依赖服务不可用"),
 
     RECRUIT_LOGIN_FAILED(401, "用户名或密码错误"),
+    RECRUIT_LOGIN_LOCKED(423, "账号已被临时锁定，请稍后再试"),
+    RECRUIT_LOGIN_RATE_LIMITED(429, "登录尝试过于频繁，请稍后再试"),
     RECRUIT_TOKEN_INVALID(401, "登录凭证无效"),
     RECRUIT_MAIL_AUTH_FAILED(400, "邮箱授权失败，请检查主机、端口与授权码"),
     RECRUIT_MAIL_DUPLICATE(409, "该邮箱已存在"),

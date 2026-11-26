@@ -16,6 +16,7 @@
       </el-select>
       <el-button type="primary" @click="search">查询</el-button>
       <el-button @click="reset">重置</el-button>
+      <el-button type="success" @click="openBatch">批量匹配</el-button>
     </div>
     <el-table :data="rows" v-loading="loading" border>
       <el-table-column prop="candidateName" label="候选人" min-width="110" />
@@ -43,6 +44,36 @@
         @current-change="load"
       />
     </div>
+
+    <el-dialog v-model="batchVisible" title="批量匹配" width="520px">
+      <el-form label-width="90px">
+        <el-form-item label="目标岗位" required>
+          <el-select v-model="batchForm.jobId" style="width: 100%">
+            <el-option v-for="job in jobs" :key="job.id" :label="job.title" :value="job.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="简历" required>
+          <el-select
+            v-model="batchForm.resumeIds"
+            multiple
+            filterable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="选择简历（可多选）"
+            style="width: 100%"
+          >
+            <el-option v-for="resume in resumes" :key="resume.id" :label="resumeLabel(resume)" :value="resume.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="重新计算">
+          <el-switch v-model="batchForm.force" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchRunning" @click="submitBatch">开始匹配</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="detailVisible" title="匹配报告" width="760px">
       <template v-if="detail">
@@ -102,7 +133,7 @@
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { jobApi, matchApi } from '../api'
+import { jobApi, matchApi, resumeApi } from '../api'
 
 const rows = ref([])
 const total = ref(0)
@@ -112,6 +143,41 @@ const detailVisible = ref(false)
 const detail = ref(null)
 const decisionForm = reactive({ decision: 'ADVANCE', reason: '' })
 const query = reactive({ jobId: null, decision: '', pageNum: 1, pageSize: 10 })
+const resumes = ref([])
+const batchVisible = ref(false)
+const batchRunning = ref(false)
+const batchForm = reactive({ jobId: null, resumeIds: [], force: false })
+
+function resumeLabel(resume) {
+  return resume.candidateName || resume.fileName || `简历 #${resume.id}`
+}
+
+async function loadResumes() {
+  const data = await resumeApi.page({ pageNum: 1, pageSize: 100 })
+  resumes.value = data.rows || []
+}
+
+function openBatch() {
+  batchForm.jobId = query.jobId
+  batchForm.resumeIds = []
+  batchForm.force = false
+  batchVisible.value = true
+}
+
+async function submitBatch() {
+  if (!batchForm.jobId || !batchForm.resumeIds.length) {
+    ElMessage.warning('请选择岗位和简历')
+    return
+  }
+  batchRunning.value = true
+  try {
+    const result = await matchApi.batch({ ...batchForm })
+    ElMessage.success(`批量匹配任务已创建（${result.taskNo}），共 ${result.total} 份`)
+    batchVisible.value = false
+  } finally {
+    batchRunning.value = false
+  }
+}
 
 async function load() {
   loading.value = true
@@ -170,6 +236,7 @@ function scoreTag(score) {
 onMounted(() => {
   load()
   loadJobs()
+  loadResumes()
 })
 </script>
 

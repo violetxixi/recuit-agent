@@ -27,7 +27,8 @@ public final class AgentDtos {
                                   @NotBlank String riskLevel,
                                   String paramSchema,
                                   String requiredPermission,
-                                  String approvalPolicy) {
+                                  String approvalPolicy,
+                                  String toolType) {
     }
 
     public record InvokeRequest(@NotBlank String toolCode,

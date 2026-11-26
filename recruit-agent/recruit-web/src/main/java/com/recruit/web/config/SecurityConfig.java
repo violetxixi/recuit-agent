@@ -41,6 +41,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/recruit/auth/login", "/recruit/auth/refresh").permitAll()
+                        .requestMatchers("/recruit/public/**", "/recruit/mail/oauth/callback").permitAll()
                         .requestMatchers("/recruit/v3/api-docs/**", "/recruit/swagger-ui/**",
                                 "/recruit/swagger-ui.html", "/recruit/actuator/health").permitAll()
                         .anyRequest().authenticated())

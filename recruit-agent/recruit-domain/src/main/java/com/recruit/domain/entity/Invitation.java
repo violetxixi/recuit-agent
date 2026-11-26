@@ -38,6 +38,10 @@ public class Invitation {
     private Integer version;
     private String icsContent;
     private String unsubscribeToken;
+    private String confirmToken;
+    private String responseStatus;
+    private LocalDateTime responseTime;
+    private String responseNote;
     private LocalDateTime replyTime;
     private Long createBy;
     private Long updateBy;

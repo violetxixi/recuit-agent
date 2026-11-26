@@ -15,6 +15,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -42,10 +43,19 @@ public class MailController {
                                                @RequestParam(required = false) String fromAddr,
                                                @RequestParam(required = false) String startTime,
                                                @RequestParam(required = false) String endTime,
+                                               @RequestParam(required = false) String tag,
+                                               @RequestParam(required = false) String hasAttachment,
                                                @RequestParam(defaultValue = "1") Integer pageNum,
                                                @RequestParam(defaultValue = "10") Integer pageSize) {
         return R.ok(mailMessageService.page(new MailDtos.MailQuery(keyword, classifyStatus, jobId,
-                fromAddr, startTime, endTime, pageNum, pageSize)));
+                fromAddr, startTime, endTime, pageNum, pageSize, tag, hasAttachment)));
+    }
+
+    @PutMapping("/{id}/tags")
+    @PreAuthorize("hasAuthority('recruit:email:edit')")
+    public R<MailDtos.MailVO> updateTags(@PathVariable Long id,
+                                         @RequestBody MailDtos.TagUpdateRequest request) {
+        return R.ok(mailMessageService.updateTags(id, request));
     }
 
     @GetMapping("/{id}")

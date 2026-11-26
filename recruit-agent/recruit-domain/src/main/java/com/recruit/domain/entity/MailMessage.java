@@ -30,6 +30,7 @@ public class MailMessage {
     private String classifyStatus;
     private BigDecimal classifyConfidence;
     private String classifyReason;
+    private String tagsJson;
     private Long jobId;
     private Long candidateId;
     private String isDuplicate;
