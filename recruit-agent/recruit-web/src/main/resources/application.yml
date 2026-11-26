@@ -1,0 +1,108 @@
+server:
+  port: 8080
+  shutdown: graceful
+
+spring:
+  application:
+    name: recruit-agent
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/recruit_agent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true
+    username: ${MYSQL_USER:recruit}
+    password: ${MYSQL_PASSWORD:recruit123}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 4
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+    table: t_recruit_flyway_history
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 3s
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:recruit}
+    password: ${RABBITMQ_PASSWORD:recruit123}
+  servlet:
+    multipart:
+      max-file-size: 30MB
+      max-request-size: 60MB
+  jackson:
+    time-zone: Asia/Shanghai
+    date-format: yyyy-MM-dd'T'HH:mm:ssXXX
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+springdoc:
+  api-docs:
+    path: /recruit/v3/api-docs
+  swagger-ui:
+    path: /recruit/swagger-ui.html
+
+management:
+  endpoints:
+    web:
+      base-path: /recruit/actuator
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when_authorized
+
+logging:
+  level:
+    com.recruit: INFO
+    org.springframework.security: WARN
+
+recruit:
+  jwt:
+    secret: ${RECRUIT_JWT_SECRET:cmVjcnVpdC1hZ2VudC1kZW1vLXNlY3JldC1rZXktMjAyNi1jaGFuZ2UtbWU=}
+    access-minutes: 30
+    refresh-days: 7
+  crypto:
+    # 32 字节 base64，生产环境必须通过环境变量注入
+    key: ${RECRUIT_CRYPTO_KEY:cmVjcnVpdC1hZ2VudC1hZXMtMjU2LWtleS0wMDAwMDA=}
+  mail:
+    # true：使用内置模拟邮箱（无需真实 IMAP），便于本地演示
+    fake: ${RECRUIT_MAIL_FAKE:true}
+    sync-batch-size: 50
+    connect-timeout-ms: 8000
+    read-timeout-ms: 10000
+  storage:
+    type: ${RECRUIT_STORAGE_TYPE:local}
+    local-path: ${RECRUIT_STORAGE_PATH:./data/storage}
+    minio:
+      endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+      access-key: ${MINIO_ACCESS_KEY:recruit}
+      secret-key: ${MINIO_SECRET_KEY:recruit123}
+      bucket: ${MINIO_BUCKET:recruit-agent}
+  llm:
+    enabled: ${RECRUIT_LLM_ENABLED:false}
+    base-url: ${RECRUIT_LLM_BASE_URL:https://api.deepseek.com/v1}
+    api-key: ${RECRUIT_LLM_API_KEY:}
+    model: ${RECRUIT_LLM_MODEL:deepseek-chat}
+    timeout-seconds: 60
+    max-concurrency: 8
+  agent:
+    tool-timeout-ms: 30000
+    approval-timeout-hours: 24
+    rate-limit:
+      l0: 60
+      l1: 30
+      l2: 10
+      l3: 3
+  send:
+    enabled: ${RECRUIT_SEND_ENABLED:true}

@@ -1,0 +1,569 @@
+package com.recruit.app.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.recruit.common.api.PageResult;
+import com.recruit.common.crypto.AesCipher;
+import com.recruit.common.exception.BizException;
+import com.recruit.common.exception.ErrorCode;
+import com.recruit.common.security.LoginUser;
+import com.recruit.common.security.SecurityUtils;
+import com.recruit.common.util.IdGen;
+import com.recruit.common.util.MaskUtil;
+import com.recruit.domain.dto.InvitationDtos;
+import com.recruit.domain.entity.Blacklist;
+import com.recruit.domain.entity.Candidate;
+import com.recruit.domain.entity.Invitation;
+import com.recruit.domain.entity.InvitationTemplate;
+import com.recruit.domain.entity.Job;
+import com.recruit.domain.entity.MailAccount;
+import com.recruit.domain.entity.MailMessage;
+import com.recruit.domain.entity.MatchRecord;
+import com.recruit.domain.entity.Resume;
+import com.recruit.domain.enums.InvitationStatus;
+import com.recruit.infra.mail.MailGateway;
+import com.recruit.infra.mapper.BlacklistMapper;
+import com.recruit.infra.mapper.CandidateMapper;
+import com.recruit.infra.mapper.InvitationMapper;
+import com.recruit.infra.mapper.InvitationTemplateMapper;
+import com.recruit.infra.mapper.JobMapper;
+import com.recruit.infra.mapper.MailAccountMapper;
+import com.recruit.infra.mapper.MailMessageMapper;
+import com.recruit.infra.mapper.ResumeMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * 邀约全流程：草稿 → 审批 → 发送 → 重试/退订，含 7 天重复拦截与审批人互斥。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class InvitationService {
+
+    private static final DateTimeFormatter DISPLAY_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final DateTimeFormatter ICS_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss");
+    private static final int MAX_RETRY = 3;
+
+    private final InvitationMapper invitationMapper;
+    private final InvitationTemplateMapper templateMapper;
+    private final BlacklistMapper blacklistMapper;
+    private final CandidateMapper candidateMapper;
+    private final JobMapper jobMapper;
+    private final ResumeMapper resumeMapper;
+    private final MailMessageMapper mailMessageMapper;
+    private final MailAccountMapper mailAccountMapper;
+    private final MailGateway mailGateway;
+    private final AesCipher aesCipher;
+    private final MatchService matchService;
+    private final ConfigService configService;
+    private final AuditService auditService;
+
+    @Transactional
+    public InvitationDtos.InvitationVO draft(InvitationDtos.DraftRequest request) {
+        LoginUser user = SecurityUtils.requireUser();
+        MatchRecord match = matchService.requireMatch(request.matchId());
+        Candidate candidate = candidateMapper.selectById(match.getCandidateId());
+        if (candidate == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "候选人不存在");
+        }
+        Job job = jobMapper.selectById(match.getJobId());
+        if (job == null) {
+            throw new BizException(ErrorCode.RECRUIT_JOB_NOT_FOUND);
+        }
+
+        int windowDays = configService.getInt("invite.duplicate.window.days", 7);
+        Long duplicated = invitationMapper.selectCount(new LambdaQueryWrapper<Invitation>()
+                .eq(Invitation::getCandidateId, candidate.getId())
+                .eq(Invitation::getJobId, job.getId())
+                .eq(Invitation::getDelFlag, "0")
+                .in(Invitation::getStatus, List.of("DRAFT", "PENDING_APPROVAL", "APPROVED",
+                        "SENDING", "SENT", "REPLIED"))
+                .ge(Invitation::getCreateTime, LocalDateTime.now().minusDays(windowDays)));
+        if (duplicated != null && duplicated > 0) {
+            throw new BizException(ErrorCode.RECRUIT_INVITE_DUPLICATE,
+                    "同一候选人与岗位 " + windowDays + " 天内已存在邀约");
+        }
+
+        String toEmail = resolveEmail(candidate, match);
+        if (!StringUtils.hasText(toEmail)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "候选人缺少可用的收件邮箱，请先在简历中补全");
+        }
+        ensureNotBlacklisted(toEmail);
+
+        InvitationTemplate template = resolveTemplate(request.templateId());
+        LocalDateTime interviewTime = parseTime(request.interviewTime());
+        String mode = StringUtils.hasText(request.interviewMode()) ? request.interviewMode() : "VIDEO";
+        String location = request.location() == null ? "" : request.location();
+        String interviewer = request.interviewer() == null ? "" : request.interviewer();
+
+        Map<String, String> variables = variables(candidate, job, interviewTime, mode, location, interviewer);
+        String subject = render(template.getSubjectTpl(), variables);
+        String body = render(template.getBodyTpl(), variables);
+
+        Invitation invitation = new Invitation();
+        invitation.setMatchId(match.getId());
+        invitation.setCandidateId(candidate.getId());
+        invitation.setJobId(job.getId());
+        invitation.setAccountId(resolveAccount(user).getId());
+        invitation.setTemplateId(template.getId());
+        invitation.setToEmail(toEmail);
+        invitation.setSubject(subject);
+        invitation.setBodySnapshot(body);
+        invitation.setInterviewTime(interviewTime);
+        invitation.setTimezone("Asia/Shanghai");
+        invitation.setInterviewMode(mode);
+        invitation.setLocation(location);
+        invitation.setInterviewer(interviewer);
+        invitation.setStatus(InvitationStatus.DRAFT.name());
+        invitation.setRetryCount(0);
+        invitation.setVersion(0);
+        invitation.setIcsContent(buildIcs(subject, body, interviewTime, location, toEmail, 0L));
+        invitation.setUnsubscribeToken(IdGen.token());
+        invitation.setCreateBy(user.getUserId());
+        invitation.setUpdateBy(user.getUserId());
+        invitation.setCreateTime(LocalDateTime.now());
+        invitation.setDelFlag("0");
+        invitationMapper.insert(invitation);
+
+        auditService.record("INVITATION", "DRAFT", "INVITATION", String.valueOf(invitation.getId()),
+                "SUCCESS", Map.of("matchId", match.getId()), null);
+        return toVo(invitation);
+    }
+
+    @Transactional
+    public InvitationDtos.InvitationVO updateDraft(Long id, InvitationDtos.DraftUpdateRequest request) {
+        Invitation invitation = requireInvitation(id);
+        if (!InvitationStatus.DRAFT.name().equals(invitation.getStatus())) {
+            throw new BizException(ErrorCode.RECRUIT_INVITATION_STATUS_INVALID);
+        }
+        if (StringUtils.hasText(request.interviewTime())) {
+            invitation.setInterviewTime(parseTime(request.interviewTime()));
+        }
+        if (StringUtils.hasText(request.interviewMode())) {
+            invitation.setInterviewMode(request.interviewMode());
+        }
+        if (request.location() != null) {
+            invitation.setLocation(request.location());
+        }
+        if (request.interviewer() != null) {
+            invitation.setInterviewer(request.interviewer());
+        }
+        if (StringUtils.hasText(request.subject())) {
+            invitation.setSubject(request.subject());
+        }
+        if (StringUtils.hasText(request.body())) {
+            invitation.setBodySnapshot(request.body());
+        }
+        invitation.setIcsContent(buildIcs(invitation.getSubject(), invitation.getBodySnapshot(),
+                invitation.getInterviewTime(), invitation.getLocation(), invitation.getToEmail(), invitation.getId()));
+        invitation.setUpdateBy(SecurityUtils.userId());
+        invitationMapper.updateById(invitation);
+        return toVo(invitation);
+    }
+
+    public InvitationDtos.PreviewVO preview(Long id) {
+        Invitation invitation = requireInvitation(id);
+        return new InvitationDtos.PreviewVO(invitation.getSubject(), invitation.getBodySnapshot(),
+                invitation.getIcsContent());
+    }
+
+    @Transactional
+    public InvitationDtos.InvitationVO submit(Long id) {
+        Invitation invitation = requireInvitation(id);
+        if (!InvitationStatus.DRAFT.name().equals(invitation.getStatus())) {
+            throw new BizException(ErrorCode.RECRUIT_INVITATION_STATUS_INVALID);
+        }
+        invitation.setStatus(InvitationStatus.PENDING_APPROVAL.name());
+        invitation.setUpdateBy(SecurityUtils.userId());
+        invitationMapper.updateById(invitation);
+        auditService.record("INVITATION", "SUBMIT", "INVITATION", String.valueOf(id),
+                "SUCCESS", null, null);
+        return toVo(invitation);
+    }
+
+    @Transactional
+    public InvitationDtos.InvitationVO approve(Long id, InvitationDtos.ApprovalRequest request) {
+        Invitation invitation = requireInvitation(id);
+        LoginUser user = SecurityUtils.requireUser();
+        if (!InvitationStatus.PENDING_APPROVAL.name().equals(invitation.getStatus())) {
+            throw new BizException(ErrorCode.RECRUIT_INVITATION_STATUS_INVALID);
+        }
+        if (user.getUserId().equals(invitation.getCreateBy())) {
+            throw new BizException(ErrorCode.RECRUIT_INVITE_APPROVER_SELF);
+        }
+        boolean approved = "APPROVE".equalsIgnoreCase(request.action());
+        if (!approved && !"REJECT".equalsIgnoreCase(request.action())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "审批动作仅支持 APPROVE/REJECT");
+        }
+        invitation.setStatus(approved ? InvitationStatus.APPROVED.name() : InvitationStatus.CANCELED.name());
+        invitation.setApprovalUserId(user.getUserId());
+        invitation.setApprovalTime(LocalDateTime.now());
+        invitation.setApprovalComment(request.comment());
+        invitation.setUpdateBy(user.getUserId());
+        invitationMapper.updateById(invitation);
+        auditService.record("INVITATION", approved ? "APPROVE" : "REJECT", "INVITATION",
+                String.valueOf(id), "SUCCESS", Map.of("comment", String.valueOf(request.comment())), null);
+        return toVo(invitation);
+    }
+
+    public InvitationDtos.SendResult send(Long id) {
+        Invitation invitation = requireInvitation(id);
+        if (!InvitationStatus.sendable(invitation.getStatus())) {
+            throw new BizException(ErrorCode.RECRUIT_INVITATION_STATUS_INVALID);
+        }
+        if (!configService.getBool("send.enabled", true)) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "发信通道已关闭，请联系管理员");
+        }
+        ensureNotBlacklisted(invitation.getToEmail());
+
+        MailAccount account = mailAccountMapper.selectById(invitation.getAccountId());
+        if (account == null || !"0".equals(account.getDelFlag()) || !"ENABLED".equals(account.getStatus())) {
+            account = resolveAccount(SecurityUtils.currentUser().orElse(null));
+        }
+        if (account == null) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "没有可用的发信邮箱账户");
+        }
+        invitation.setAccountId(account.getId());
+        invitation.setStatus(InvitationStatus.SENDING.name());
+        invitationMapper.updateById(invitation);
+
+        try {
+            String messageId = mailGateway.send(account.getImapHost(), account.getAccountEmail(),
+                    aesCipher.decrypt(account.getPasswordEnc()), account.getAccountEmail(),
+                    account.getDisplayName(), invitation.getToEmail(), invitation.getSubject(),
+                    invitation.getBodySnapshot(), invitation.getIcsContent());
+            invitation.setStatus(InvitationStatus.SENT.name());
+            invitation.setSmtpMessageId(messageId);
+            invitation.setSentTime(LocalDateTime.now());
+            invitation.setNextRetryTime(null);
+            invitation.setLastError(null);
+            invitationMapper.updateById(invitation);
+            auditService.record("INVITATION", "SEND", "INVITATION", String.valueOf(id),
+                    "SUCCESS", Map.of("to", invitation.getToEmail()), null);
+            return new InvitationDtos.SendResult(id, invitation.getStatus(), "发送成功");
+        } catch (Exception e) {
+            handleSendFailure(invitation, e);
+            auditService.record("INVITATION", "SEND", "INVITATION", String.valueOf(id),
+                    "FAILED", Map.of("to", invitation.getToEmail()), e.getMessage());
+            return new InvitationDtos.SendResult(id, invitation.getStatus(), "发送失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 扫描到期待重试的邀约并重发，供定时任务调用。
+     */
+    public int retryDue() {
+        List<Invitation> due = invitationMapper.selectList(new LambdaQueryWrapper<Invitation>()
+                .eq(Invitation::getStatus, InvitationStatus.APPROVED.name())
+                .isNotNull(Invitation::getNextRetryTime)
+                .le(Invitation::getNextRetryTime, LocalDateTime.now())
+                .lt(Invitation::getRetryCount, MAX_RETRY)
+                .eq(Invitation::getDelFlag, "0")
+                .last("LIMIT 20"));
+        int success = 0;
+        for (Invitation invitation : due) {
+            try {
+                if ("SENT".equals(send(invitation.getId()).status())) {
+                    success++;
+                }
+            } catch (Exception e) {
+                log.warn("邀约重试失败 id={}: {}", invitation.getId(), e.getMessage());
+            }
+        }
+        return success;
+    }
+
+    @Transactional
+    public InvitationDtos.InvitationVO cancel(Long id) {
+        Invitation invitation = requireInvitation(id);
+        if (InvitationStatus.SENT.name().equals(invitation.getStatus())
+                || InvitationStatus.REPLIED.name().equals(invitation.getStatus())) {
+            throw new BizException(ErrorCode.RECRUIT_INVITATION_STATUS_INVALID, "已发送的邀约不能直接取消");
+        }
+        invitation.setStatus(InvitationStatus.CANCELED.name());
+        invitation.setUpdateBy(SecurityUtils.userId());
+        invitationMapper.updateById(invitation);
+        return toVo(invitation);
+    }
+
+    public PageResult<InvitationDtos.InvitationVO> page(InvitationDtos.InvitationQuery query) {
+        int pageNum = query.pageNum() == null || query.pageNum() < 1 ? 1 : query.pageNum();
+        int pageSize = query.pageSize() == null || query.pageSize() < 1 ? 10 : query.pageSize();
+        LocalDateTime start = StringUtils.hasText(query.startTime()) ? parseTime(query.startTime()) : null;
+        LocalDateTime end = StringUtils.hasText(query.endTime()) ? parseTime(query.endTime()) : null;
+        LambdaQueryWrapper<Invitation> wrapper = new LambdaQueryWrapper<Invitation>()
+                .eq(Invitation::getDelFlag, "0")
+                .eq(StringUtils.hasText(query.status()), Invitation::getStatus, query.status())
+                .eq(query.jobId() != null, Invitation::getJobId, query.jobId())
+                .ge(start != null, Invitation::getCreateTime, start)
+                .le(end != null, Invitation::getCreateTime, end)
+                .orderByDesc(Invitation::getId);
+        Page<Invitation> page = invitationMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        List<InvitationDtos.InvitationVO> rows = new ArrayList<>();
+        for (Invitation invitation : page.getRecords()) {
+            rows.add(toVo(invitation));
+        }
+        return PageResult.of(rows, page.getTotal(), pageNum, pageSize);
+    }
+
+    public InvitationDtos.InvitationVO detail(Long id) {
+        return toVo(requireInvitation(id));
+    }
+
+    public List<InvitationDtos.TemplateVO> templates() {
+        return templateMapper.selectList(new LambdaQueryWrapper<InvitationTemplate>()
+                        .eq(InvitationTemplate::getDelFlag, "0")
+                        .eq(InvitationTemplate::getStatus, "ENABLED")
+                        .orderByDesc(InvitationTemplate::getId))
+                .stream()
+                .map(t -> new InvitationDtos.TemplateVO(t.getId(), t.getTemplateCode(), t.getTemplateName(),
+                        t.getSubjectTpl(), t.getBodyTpl(), "1".equals(t.getIsDefault())))
+                .toList();
+    }
+
+    @Transactional
+    public InvitationDtos.BlacklistVO addBlacklist(InvitationDtos.BlacklistRequest request) {
+        String email = request.email() == null ? "" : request.email().trim();
+        if (!StringUtils.hasText(email)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "邮箱不能为空");
+        }
+        Blacklist blacklist = new Blacklist();
+        blacklist.setCandidateId(request.candidateId());
+        blacklist.setEmailHash(MaskUtil.sha256(email.toLowerCase()));
+        blacklist.setEmailMask(MaskUtil.maskEmail(email));
+        blacklist.setSource(StringUtils.hasText(request.source()) ? request.source() : "MANUAL");
+        blacklist.setReason(request.reason());
+        blacklist.setStatus("ACTIVE");
+        blacklistMapper.insert(blacklist);
+        return new InvitationDtos.BlacklistVO(blacklist.getId(), blacklist.getEmailMask(), blacklist.getPhoneMask(),
+                blacklist.getSource(), blacklist.getReason(), blacklist.getStatus(), LocalDateTime.now());
+    }
+
+    public PageResult<InvitationDtos.BlacklistVO> listBlacklist(int pageNum, int pageSize) {
+        Page<Blacklist> page = blacklistMapper.selectPage(new Page<>(pageNum, pageSize),
+                new LambdaQueryWrapper<Blacklist>().eq(Blacklist::getStatus, "ACTIVE")
+                        .orderByDesc(Blacklist::getId));
+        return PageResult.of(page.getRecords().stream()
+                        .map(b -> new InvitationDtos.BlacklistVO(b.getId(), b.getEmailMask(), b.getPhoneMask(),
+                                b.getSource(), b.getReason(), b.getStatus(), null))
+                        .toList(),
+                page.getTotal(), pageNum, pageSize);
+    }
+
+    public Invitation requireInvitation(Long id) {
+        Invitation invitation = invitationMapper.selectById(id);
+        if (invitation == null || !"0".equals(invitation.getDelFlag())) {
+            throw new BizException(ErrorCode.RECRUIT_INVITATION_NOT_FOUND);
+        }
+        return invitation;
+    }
+
+    private void handleSendFailure(Invitation invitation, Exception e) {
+        int retry = invitation.getRetryCount() == null ? 0 : invitation.getRetryCount();
+        retry++;
+        invitation.setRetryCount(retry);
+        invitation.setLastError(truncate(e.getMessage()));
+        if (retry >= MAX_RETRY) {
+            invitation.setStatus(InvitationStatus.FAILED.name());
+            invitation.setNextRetryTime(null);
+        } else {
+            // 退避：1 / 5 / 15 分钟
+            int minutes = retry == 1 ? 1 : (retry == 2 ? 5 : 15);
+            invitation.setStatus(InvitationStatus.APPROVED.name());
+            invitation.setNextRetryTime(LocalDateTime.now().plusMinutes(minutes));
+        }
+        invitationMapper.updateById(invitation);
+    }
+
+    private void ensureNotBlacklisted(String email) {
+        if (!StringUtils.hasText(email)) {
+            return;
+        }
+        Long count = blacklistMapper.selectCount(new LambdaQueryWrapper<Blacklist>()
+                .eq(Blacklist::getEmailHash, MaskUtil.sha256(email.toLowerCase()))
+                .eq(Blacklist::getStatus, "ACTIVE"));
+        if (count != null && count > 0) {
+            throw new BizException(ErrorCode.RECRUIT_BLACKLISTED);
+        }
+    }
+
+    private String resolveEmail(Candidate candidate, MatchRecord match) {
+        String email = aesCipher.decrypt(candidate.getEmailEnc());
+        if (StringUtils.hasText(email)) {
+            return email;
+        }
+        Resume resume = resumeMapper.selectById(match.getResumeId());
+        if (resume != null) {
+            email = aesCipher.decrypt(resume.getEmailEnc());
+            if (StringUtils.hasText(email)) {
+                return email;
+            }
+            if (resume.getMailId() != null) {
+                MailMessage mail = mailMessageMapper.selectById(resume.getMailId());
+                if (mail != null && StringUtils.hasText(mail.getFromAddr())) {
+                    return mail.getFromAddr();
+                }
+            }
+        }
+        return null;
+    }
+
+    private MailAccount resolveAccount(LoginUser user) {
+        List<MailAccount> accounts = mailAccountMapper.selectList(new LambdaQueryWrapper<MailAccount>()
+                .eq(MailAccount::getDelFlag, "0")
+                .eq(MailAccount::getStatus, "ENABLED")
+                .orderByDesc(MailAccount::getId));
+        if (accounts.isEmpty()) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "请先授权一个可用的发信邮箱");
+        }
+        if (user != null) {
+            Optional<MailAccount> own = accounts.stream()
+                    .filter(a -> user.getUserId().equals(a.getOwnerUserId()))
+                    .findFirst();
+            if (own.isPresent()) {
+                return own.get();
+            }
+        }
+        return accounts.get(0);
+    }
+
+    private InvitationTemplate resolveTemplate(Long templateId) {
+        InvitationTemplate template = templateId == null
+                ? templateMapper.selectOne(new LambdaQueryWrapper<InvitationTemplate>()
+                        .eq(InvitationTemplate::getDelFlag, "0")
+                        .eq(InvitationTemplate::getStatus, "ENABLED")
+                        .eq(InvitationTemplate::getIsDefault, "1")
+                        .last("LIMIT 1"))
+                : templateMapper.selectById(templateId);
+        if (template == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "邀约模板不存在，请先配置默认模板");
+        }
+        return template;
+    }
+
+    private Map<String, String> variables(Candidate candidate, Job job, LocalDateTime interviewTime,
+                                          String mode, String location, String interviewer) {
+        Map<String, String> map = new HashMap<>();
+        map.put("candidateName", candidate.getName() == null ? "候选人" : candidate.getName());
+        map.put("jobTitle", job.getTitle() == null ? "" : job.getTitle());
+        map.put("interviewTime", interviewTime == null ? "" : interviewTime.format(DISPLAY_FORMAT));
+        map.put("interviewMode", modeLabel(mode));
+        map.put("location", location);
+        map.put("interviewer", interviewer);
+        map.put("companyName", configService.get("invite.company.name", "示例科技"));
+        return map;
+    }
+
+    private String render(String template, Map<String, String> variables) {
+        String result = template == null ? "" : template;
+        for (Map.Entry<String, String> entry : variables.entrySet()) {
+            result = result.replace("${" + entry.getKey() + "}", entry.getValue() == null ? "" : entry.getValue());
+        }
+        return result;
+    }
+
+    private String modeLabel(String mode) {
+        if (mode == null) {
+            return "";
+        }
+        return switch (mode.toUpperCase()) {
+            case "VIDEO" -> "视频面试";
+            case "ONSITE" -> "现场面试";
+            case "PHONE" -> "电话面试";
+            default -> mode;
+        };
+    }
+
+    private LocalDateTime parseTime(String value) {
+        if (!StringUtils.hasText(value)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "面试时间不能为空");
+        }
+        String normalized = value.trim().replace('T', ' ');
+        try {
+            if (normalized.length() == 16) {
+                return LocalDateTime.parse(normalized, DISPLAY_FORMAT);
+            }
+            if (normalized.length() >= 19) {
+                return LocalDateTime.parse(normalized.substring(0, 19),
+                        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+            }
+            return LocalDateTime.parse(value);
+        } catch (DateTimeParseException e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "面试时间格式应为 yyyy-MM-dd HH:mm");
+        }
+    }
+
+    private String buildIcs(String subject, String body, LocalDateTime interviewTime, String location,
+                            String toEmail, Long invitationId) {
+        if (interviewTime == null) {
+            return null;
+        }
+        String uid = (invitationId == null || invitationId == 0L ? IdGen.taskNo() : String.valueOf(invitationId))
+                + "@recruit-agent";
+        String now = LocalDateTime.now().format(ICS_FORMAT);
+        String start = interviewTime.format(ICS_FORMAT);
+        String end = interviewTime.plusHours(1).format(ICS_FORMAT);
+        return String.join("\r\n",
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "PRODID:-//Recruit Agent//Interview//CN",
+                "CALSCALE:GREGORIAN",
+                "METHOD:REQUEST",
+                "BEGIN:VEVENT",
+                "UID:" + uid,
+                "DTSTAMP:" + now + "Z",
+                "DTSTART;TZID=Asia/Shanghai:" + start,
+                "DTEND;TZID=Asia/Shanghai:" + end,
+                "SUMMARY:" + escapeIcs(StringUtils.hasText(subject) ? subject : "面试邀约"),
+                "LOCATION:" + escapeIcs(location),
+                "DESCRIPTION:" + escapeIcs(stripHtml(body)),
+                "ATTENDEE;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:" + toEmail,
+                "STATUS:CONFIRMED",
+                "END:VEVENT",
+                "END:VCALENDAR");
+    }
+
+    private String stripHtml(String html) {
+        if (html == null) {
+            return "";
+        }
+        return html.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private String escapeIcs(String value) {
+        return value == null ? "" : value.replace("\\", "\\\\")
+                .replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n");
+    }
+
+    private InvitationDtos.InvitationVO toVo(Invitation invitation) {
+        Candidate candidate = candidateMapper.selectById(invitation.getCandidateId());
+        Job job = jobMapper.selectById(invitation.getJobId());
+        return new InvitationDtos.InvitationVO(invitation.getId(), invitation.getMatchId(),
+                invitation.getCandidateId(), candidate == null ? null : candidate.getName(),
+                invitation.getJobId(), job == null ? null : job.getTitle(), invitation.getToEmail(),
+                invitation.getSubject(), invitation.getInterviewTime(), invitation.getInterviewMode(),
+                invitation.getLocation(), invitation.getInterviewer(), invitation.getStatus(),
+                invitation.getApprovalComment(), invitation.getSentTime(), invitation.getRetryCount(),
+                invitation.getLastError(), invitation.getCreateTime(), invitation.getIcsContent());
+    }
+
+    private String truncate(String message) {
+        if (message == null) {
+            return null;
+        }
+        return message.length() > 1000 ? message.substring(0, 1000) : message;
+    }
+}
