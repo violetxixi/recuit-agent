@@ -18,6 +18,13 @@ public interface UserMapper extends BaseMapper<User> {
     Set<String> selectRoleCodes(@Param("userId") Long userId);
 
     @Select("""
+            SELECT DISTINCT r.data_scope FROM t_recruit_role r
+            JOIN t_recruit_user_role ur ON ur.role_id = r.id
+            WHERE ur.user_id = #{userId} AND r.status = 'ENABLED' AND r.del_flag = '0'
+            """)
+    Set<String> selectDataScopes(@Param("userId") Long userId);
+
+    @Select("""
             SELECT DISTINCT p.perm_code FROM t_recruit_permission p
             JOIN t_recruit_role_permission rp ON rp.permission_id = p.id
             JOIN t_recruit_user_role ur ON ur.role_id = rp.role_id

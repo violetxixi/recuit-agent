@@ -36,5 +36,7 @@ public class MatchRecord {
     private Integer elapsedMs;
     private Integer tokenUsage;
     private Integer version;
+    private LocalDateTime createTime;
+    private LocalDateTime updateTime;
     private String delFlag;
 }

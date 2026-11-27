@@ -56,6 +56,7 @@ public class MatchService {
     private final PromptTemplateMapper promptTemplateMapper;
     private final ConfigService configService;
     private final LlmClient llmClient;
+    private final DataScopeService dataScopeService;
 
     @Transactional
     public MatchDtos.MatchTaskVO run(MatchDtos.MatchRunRequest request) {
@@ -240,6 +241,7 @@ public class MatchService {
                 .eq(jobId != null, MatchRecord::getJobId, jobId)
                 .eq(StringUtils.hasText(decision), MatchRecord::getDecision, decision)
                 .orderByDesc(MatchRecord::getId);
+        dataScopeService.applyByCandidate(wrapper, MatchRecord::getCandidateId);
         Page<MatchRecord> page = matchMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
         return PageResult.of(page.getRecords().stream().map(this::toVo).toList(),
                 page.getTotal(), pageNum, pageSize);
@@ -278,6 +280,7 @@ public class MatchService {
         if (record == null || !"0".equals(record.getDelFlag())) {
             throw new BizException(ErrorCode.RECRUIT_MATCH_NOT_FOUND);
         }
+        dataScopeService.assertCandidate(record.getCandidateId());
         return record;
     }
 

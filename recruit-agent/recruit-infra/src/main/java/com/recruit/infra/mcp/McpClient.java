@@ -79,6 +79,61 @@ public class McpClient {
         return result;
     }
 
+    /**
+     * 发现资源（resources/list）。部分 Server 不支持资源能力，由调用方按需忽略异常。
+     */
+    public List<McpAssetDescriptor> listResources(McpServer server, String token) {
+        Session session = initialize(server, token);
+        RpcResponse response = post(server, token, session.sessionId(), "resources/list", Map.of(), true);
+        if (response.error != null) {
+            throw new IllegalStateException("MCP resources/list 失败: " + response.error);
+        }
+        List<McpAssetDescriptor> result = new ArrayList<>();
+        Object resources = response.result == null ? null : response.result.get("resources");
+        if (resources instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> resource) {
+                    String uri = str(resource.get("uri"));
+                    String name = str(resource.get("name"));
+                    if (!StringUtils.hasText(uri) && !StringUtils.hasText(name)) {
+                        continue;
+                    }
+                    result.add(new McpAssetDescriptor("RESOURCE",
+                            StringUtils.hasText(name) ? name : uri, uri,
+                            str(resource.get("description")), "{}"));
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 发现提示词（prompts/list）。
+     */
+    public List<McpAssetDescriptor> listPrompts(McpServer server, String token) {
+        Session session = initialize(server, token);
+        RpcResponse response = post(server, token, session.sessionId(), "prompts/list", Map.of(), true);
+        if (response.error != null) {
+            throw new IllegalStateException("MCP prompts/list 失败: " + response.error);
+        }
+        List<McpAssetDescriptor> result = new ArrayList<>();
+        Object prompts = response.result == null ? null : response.result.get("prompts");
+        if (prompts instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> prompt) {
+                    String name = str(prompt.get("name"));
+                    if (!StringUtils.hasText(name)) {
+                        continue;
+                    }
+                    result.add(new McpAssetDescriptor("PROMPT", name, null,
+                            str(prompt.get("description")),
+                            JsonUtil.safeJson(prompt.get("arguments"))));
+                }
+            }
+        }
+        return result;
+    }
+
     public McpCallResult callTool(McpServer server, String token, String toolName,
                                   Map<String, Object> arguments) {
         long start = System.currentTimeMillis();
@@ -109,6 +164,17 @@ public class McpClient {
         if (params != null) {
             payload.put("params", params);
         }
+        if ("SSE".equalsIgnoreCase(server.getTransport())) {
+            return postLegacySse(server, token, payload, expectResult);
+        }
+        return postStreamableHttp(server, token, sessionId, payload);
+    }
+
+    /**
+     * 新版 Streamable HTTP：请求与响应同一 POST 通道，响应可能是 JSON 或 SSE。
+     */
+    private RpcResponse postStreamableHttp(McpServer server, String token, String sessionId,
+                                           Map<String, Object> payload) {
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(server.getEndpoint()))
@@ -133,23 +199,154 @@ public class McpClient {
                 return new RpcResponse(null, newSession, null);
             }
             JsonNode node = parseBody(body, response.headers().firstValue("Content-Type").orElse(""));
-            if (node == null) {
-                return new RpcResponse(null, newSession, null);
-            }
-            if (node.hasNonNull("error")) {
-                JsonNode error = node.get("error");
-                return new RpcResponse(null, newSession,
-                        str(error.path("message").asText(error.toString())));
-            }
-            Map<String, Object> result = node.has("result")
-                    ? mapper.convertValue(node.get("result"), Map.class) : null;
-            return new RpcResponse(result, newSession, null);
+            return toRpcResponse(node, newSession);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            log.warn("MCP 调用失败 {}: {}", method, e.getMessage());
+            log.warn("MCP 调用失败 {}: {}", payload.get("method"), e.getMessage());
             throw new IllegalStateException("MCP 调用失败: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * 兼容旧版 HTTP+SSE 传输：GET 建立事件流，读取 endpoint 事件获得消息投递地址，
+     * 再 POST JSON-RPC 请求，并从同一条事件流中读取对应 id 的响应。
+     */
+    private RpcResponse postLegacySse(McpServer server, String token, Map<String, Object> payload,
+                                      boolean expectResult) {
+        long timeout = server.getTimeoutMs() == null ? 30000 : server.getTimeoutMs();
+        long deadline = System.currentTimeMillis() + timeout;
+        HttpResponse<java.io.InputStream> response = null;
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(server.getEndpoint()))
+                    .timeout(Duration.ofMillis(timeout))
+                    .header("Accept", "text/event-stream")
+                    .GET();
+            if ("BEARER".equalsIgnoreCase(server.getAuthType()) && StringUtils.hasText(token)) {
+                builder.header("Authorization", "Bearer " + token);
+            }
+            response = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() >= 400) {
+                throw new IllegalStateException("MCP SSE HTTP " + response.statusCode());
+            }
+            java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(response.body(), java.nio.charset.StandardCharsets.UTF_8));
+            String messageUrl = readEndpointEvent(reader, server.getEndpoint(), deadline);
+            if (messageUrl == null) {
+                throw new IllegalStateException("MCP SSE 未返回 endpoint 事件");
+            }
+            HttpRequest.Builder post = HttpRequest.newBuilder()
+                    .uri(URI.create(messageUrl))
+                    .timeout(Duration.ofMillis(timeout))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(payload)));
+            if ("BEARER".equalsIgnoreCase(server.getAuthType()) && StringUtils.hasText(token)) {
+                post.header("Authorization", "Bearer " + token);
+            }
+            HttpResponse<String> posted = http.send(post.build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (posted.statusCode() >= 400) {
+                throw new IllegalStateException("MCP SSE 投递失败 HTTP " + posted.statusCode());
+            }
+            if (!expectResult || !payload.containsKey("id")) {
+                return new RpcResponse(null, null, null);
+            }
+            long expectedId = ((Number) payload.get("id")).longValue();
+            String event = "message";
+            StringBuilder data = new StringBuilder();
+            while (System.currentTimeMillis() < deadline) {
+                String line = reader.readLine();
+                if (line == null) {
+                    break;
+                }
+                if (line.isEmpty()) {
+                    JsonNode node = parseEventData(event, data.toString());
+                    event = "message";
+                    data.setLength(0);
+                    if (node == null) {
+                        continue;
+                    }
+                    if (node.has("id") && node.get("id").asLong() == expectedId) {
+                        return toRpcResponse(node, null);
+                    }
+                    continue;
+                }
+                if (line.startsWith("event:")) {
+                    event = line.substring(6).trim();
+                } else if (line.startsWith("data:")) {
+                    data.append(line.substring(5).trim());
+                }
+            }
+            throw new IllegalStateException("MCP SSE 响应超时");
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("MCP SSE 调用失败 {}: {}", payload.get("method"), e.getMessage());
+            throw new IllegalStateException("MCP SSE 调用失败: " + e.getMessage(), e);
+        } finally {
+            if (response != null && response.body() != null) {
+                try {
+                    response.body().close();
+                } catch (Exception ignored) {
+                    // 忽略关闭异常
+                }
+            }
+        }
+    }
+
+    private String readEndpointEvent(java.io.BufferedReader reader, String endpoint, long deadline)
+            throws Exception {
+        String event = "message";
+        StringBuilder data = new StringBuilder();
+        while (System.currentTimeMillis() < deadline) {
+            String line = reader.readLine();
+            if (line == null) {
+                return null;
+            }
+            if (line.isEmpty()) {
+                if ("endpoint".equals(event) && data.length() > 0) {
+                    String target = data.toString().trim();
+                    URI base = URI.create(endpoint);
+                    return (target.startsWith("http://") || target.startsWith("https://"))
+                            ? target : base.resolve(target).toString();
+                }
+                event = "message";
+                data.setLength(0);
+                continue;
+            }
+            if (line.startsWith("event:")) {
+                event = line.substring(6).trim();
+            } else if (line.startsWith("data:")) {
+                data.append(line.substring(5).trim());
+            }
+        }
+        return null;
+    }
+
+    private JsonNode parseEventData(String event, String data) {
+        if (!StringUtils.hasText(data) || !"message".equals(event)) {
+            return null;
+        }
+        try {
+            return mapper.readTree(data);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private RpcResponse toRpcResponse(JsonNode node, String sessionId) {
+        if (node == null) {
+            return new RpcResponse(null, sessionId, null);
+        }
+        if (node.hasNonNull("error")) {
+            JsonNode error = node.get("error");
+            return new RpcResponse(null, sessionId,
+                    str(error.path("message").asText(error.toString())));
+        }
+        Map<String, Object> result = node.has("result")
+                ? mapper.convertValue(node.get("result"), Map.class) : null;
+        return new RpcResponse(result, sessionId, null);
     }
 
     /**
@@ -179,6 +376,13 @@ public class McpClient {
     }
 
     public record McpToolDescriptor(String name, String description, String inputSchema) {
+    }
+
+    /**
+     * MCP 资源/提示词描述。assetType 取值 RESOURCE / PROMPT。
+     */
+    public record McpAssetDescriptor(String assetType, String name, String uri,
+                                     String description, String schemaJson) {
     }
 
     public record McpCallResult(Object result, boolean error, long elapsedMs, String errorMessage) {

@@ -2,12 +2,14 @@ package com.recruit.app.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.recruit.common.util.MaskUtil;
+import com.recruit.domain.entity.Blacklist;
 import com.recruit.domain.entity.Invitation;
 import com.recruit.domain.entity.MailAccount;
 import com.recruit.domain.entity.MailAttachment;
 import com.recruit.domain.entity.MailMessage;
 import com.recruit.domain.enums.MailStatus;
 import com.recruit.infra.mail.MailGateway;
+import com.recruit.infra.mapper.BlacklistMapper;
 import com.recruit.infra.mapper.InvitationMapper;
 import com.recruit.infra.mapper.MailAccountMapper;
 import com.recruit.infra.mapper.MailAttachmentMapper;
@@ -45,6 +47,7 @@ public class MailSyncService {
     private final TaskService taskService;
     private final MailOAuthService mailOAuthService;
     private final InvitationMapper invitationMapper;
+    private final BlacklistMapper blacklistMapper;
     private final AuditService auditService;
     private final RecruitMetrics recruitMetrics;
     private final Executor recruitExecutor;
@@ -122,6 +125,16 @@ public class MailSyncService {
         mail.setHasAttachment(fetched.hasAttachment() ? "1" : "0");
         mail.setClassifyStatus(MailStatus.NEW.name());
         mail.setIsDuplicate("0");
+        if (fetched.getInReplyTo() != null || fetched.getReferences() != null) {
+            java.util.Map<String, Object> headers = new java.util.LinkedHashMap<>();
+            if (fetched.getInReplyTo() != null) {
+                headers.put("inReplyTo", fetched.getInReplyTo());
+            }
+            if (fetched.getReferences() != null) {
+                headers.put("references", fetched.getReferences());
+            }
+            mail.setRawHeaders(com.recruit.common.util.JsonUtil.safeJson(headers));
+        }
         mailMessageMapper.insert(mail);
 
         java.util.List<MailAttachment> attachments = new java.util.ArrayList<>();
@@ -163,7 +176,108 @@ public class MailSyncService {
             }
         }
         handleBounce(mail);
+        handleInboundReply(mail, fetched);
         return true;
+    }
+
+    /**
+     * 入站回复识别（P0）：命中 In-Reply-To / Re: 主题时将邀约标记为 REPLIED；
+     * 命中退订关键词时自动加入黑名单并标记 UNSUBSCRIBED。
+     */
+    private void handleInboundReply(MailMessage mail, MailGateway.FetchedMail fetched) {
+        String from = mail.getFromAddr() == null ? null : mail.getFromAddr().trim().toLowerCase(Locale.ROOT);
+        if (from == null || from.isBlank()) {
+            return;
+        }
+        List<Invitation> invitations = invitationMapper.selectList(new LambdaQueryWrapper<Invitation>()
+                .eq(Invitation::getToEmail, mail.getFromAddr().trim())
+                .eq(Invitation::getDelFlag, "0")
+                .in(Invitation::getStatus, List.of("SENT", "REPLIED", "UNSUBSCRIBED"))
+                .orderByDesc(Invitation::getId)
+                .last("LIMIT 5"));
+        if (invitations.isEmpty()) {
+            return;
+        }
+        String body = mail.getBodyText() == null ? "" : mail.getBodyText().toLowerCase(Locale.ROOT);
+        String subject = mail.getSubject() == null ? "" : mail.getSubject().toLowerCase(Locale.ROOT);
+        boolean unsubscribe = body.contains("退订") || body.contains("不再接收") || body.contains("停止发送")
+                || body.contains("unsubscribe") || subject.contains("unsubscribe");
+        Invitation matched = matchInvitation(invitations, fetched, subject);
+        if (unsubscribe) {
+            Invitation invitation = matched == null ? invitations.get(0) : matched;
+            invitation.setStatus("UNSUBSCRIBED");
+            invitation.setResponseStatus("UNSUBSCRIBED");
+            invitation.setResponseTime(LocalDateTime.now());
+            invitation.setReplyTime(LocalDateTime.now());
+            invitationMapper.updateById(invitation);
+            addBlacklist(from, "UNSUBSCRIBE", "候选人在邮件中退订：" + mail.getSubject());
+            auditService.record("INVITATION", "UNSUBSCRIBE", "INVITATION",
+                    String.valueOf(invitation.getId()), "SUCCESS",
+                    Map.of("email", MaskUtil.maskEmail(from), "mailId", mail.getId()), null);
+            return;
+        }
+        if (matched == null || "REPLIED".equals(matched.getStatus())) {
+            return;
+        }
+        matched.setStatus("REPLIED");
+        matched.setResponseStatus("REPLIED");
+        matched.setReplyTime(LocalDateTime.now());
+        invitationMapper.updateById(matched);
+        auditService.record("INVITATION", "REPLY", "INVITATION", String.valueOf(matched.getId()),
+                "SUCCESS", Map.of("email", MaskUtil.maskEmail(from), "mailId", mail.getId()), null);
+    }
+
+    private Invitation matchInvitation(List<Invitation> invitations, MailGateway.FetchedMail fetched,
+                                       String subject) {
+        String inReplyTo = fetched.getInReplyTo();
+        String references = fetched.getReferences();
+        boolean isReplySubject = subject.startsWith("re:") || subject.startsWith("re：")
+                || subject.startsWith("回复") || subject.startsWith("答复");
+        for (Invitation invitation : invitations) {
+            String messageId = invitation.getSmtpMessageId();
+            if (messageId != null && ((inReplyTo != null && inReplyTo.contains(messageId))
+                    || (references != null && references.contains(messageId)))) {
+                return invitation;
+            }
+        }
+        if (isReplySubject) {
+            String normalized = normalizeSubject(subject);
+            for (Invitation invitation : invitations) {
+                String original = normalizeSubject(invitation.getSubject());
+                if (original != null && !original.isBlank() && normalized.contains(original)) {
+                    return invitation;
+                }
+            }
+        }
+        return null;
+    }
+
+    private String normalizeSubject(String subject) {
+        if (subject == null) {
+            return "";
+        }
+        String value = subject.toLowerCase(Locale.ROOT).trim();
+        while (value.startsWith("re:") || value.startsWith("re：") || value.startsWith("回复")
+                || value.startsWith("答复")) {
+            value = value.replaceFirst("^(re:|re：|回复|答复)", "").trim();
+        }
+        return value;
+    }
+
+    private void addBlacklist(String email, String source, String reason) {
+        Long exists = blacklistMapper.selectCount(new LambdaQueryWrapper<Blacklist>()
+                .eq(Blacklist::getEmailHash, MaskUtil.sha256(email))
+                .eq(Blacklist::getStatus, "ACTIVE"));
+        if (exists != null && exists > 0) {
+            return;
+        }
+        Blacklist blacklist = new Blacklist();
+        blacklist.setEmailHash(MaskUtil.sha256(email));
+        blacklist.setEmailMask(MaskUtil.maskEmail(email));
+        blacklist.setSource(source);
+        blacklist.setReason(reason);
+        blacklist.setStatus("ACTIVE");
+        blacklistMapper.insert(blacklist);
     }
 
     /**

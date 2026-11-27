@@ -19,7 +19,6 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Set;
 
 /**
  * 邮箱账户管理：授权、连通性校验、启停、同步触发。
@@ -29,21 +28,18 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class MailAccountService {
 
-    private static final Set<String> ALL_SCOPE_ROLES = Set.of("recruit_admin", "sys_admin");
-
     private final MailAccountMapper mailAccountMapper;
     private final MailGateway mailGateway;
     private final MailSyncService mailSyncService;
     private final AesCipher aesCipher;
     private final TaskService taskService;
+    private final DataScopeService dataScopeService;
 
     public List<MailDtos.AccountVO> list() {
-        LoginUser user = SecurityUtils.requireUser();
-        boolean all = user.getRoles().stream().anyMatch(ALL_SCOPE_ROLES::contains);
         LambdaQueryWrapper<MailAccount> wrapper = new LambdaQueryWrapper<MailAccount>()
                 .eq(MailAccount::getDelFlag, "0")
-                .eq(!all, MailAccount::getOwnerUserId, user.getUserId())
                 .orderByDesc(MailAccount::getId);
+        dataScopeService.applyDirect(wrapper, MailAccount::getDeptId, MailAccount::getOwnerUserId);
         return mailAccountMapper.selectList(wrapper).stream().map(this::toVo).toList();
     }
 
@@ -143,11 +139,7 @@ public class MailAccountService {
     }
 
     public void checkOwner(MailAccount account) {
-        LoginUser user = SecurityUtils.requireUser();
-        boolean all = user.getRoles().stream().anyMatch(ALL_SCOPE_ROLES::contains);
-        if (!all && !user.getUserId().equals(account.getOwnerUserId())) {
-            throw new BizException(ErrorCode.FORBIDDEN);
-        }
+        dataScopeService.assertMailAccount(account.getId());
     }
 
     public MailDtos.AccountVO toVo(MailAccount account) {

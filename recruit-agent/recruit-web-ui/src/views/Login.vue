@@ -40,7 +40,7 @@ async function submit() {
   try {
     await auth.login(form)
     ElMessage.success('登录成功')
-    router.push(route.query.redirect || '/mail/accounts')
+    router.push(route.query.redirect || '/dashboard')
   } finally {
     loading.value = false
   }

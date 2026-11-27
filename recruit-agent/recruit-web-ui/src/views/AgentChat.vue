@@ -12,8 +12,14 @@
         :class="['session-item', { active: item.sessionNo === sessionNo }]"
         @click="selectSession(item.sessionNo)"
       >
-        <div class="session-title">{{ item.title }}</div>
-        <div class="session-time">{{ formatTime(item.lastActiveTime) }}</div>
+        <div class="session-main">
+          <div class="session-title">{{ item.title }}</div>
+          <div class="session-time">{{ formatTime(item.lastActiveTime) }}</div>
+        </div>
+        <div class="session-actions">
+          <el-button link size="small" @click.stop="renameSession(item)">改名</el-button>
+          <el-button link size="small" type="danger" @click.stop="removeSession(item)">删除</el-button>
+        </div>
       </div>
     </el-card>
 
@@ -26,6 +32,13 @@
             <div class="card-title">{{ msg.card.title }}</div>
             <div v-for="(item, idx) in msg.card.items" :key="idx" class="card-item">
               <span v-for="(value, key) in item" :key="key" class="kv">{{ key }}：{{ value }}</span>
+            </div>
+            <div v-if="msg.card.type === 'APPROVAL'" class="card-actions">
+              <template v-if="!msg.card.meta || msg.card.meta.status === 'PENDING'">
+                <el-button size="small" type="primary" @click="handleApproval(msg, 'APPROVE')">通过</el-button>
+                <el-button size="small" type="danger" @click="handleApproval(msg, 'REJECT')">驳回</el-button>
+              </template>
+              <span v-else class="card-status">审批状态：{{ msg.card.meta.status }}</span>
             </div>
           </div>
         </div>
@@ -50,8 +63,8 @@
 
 <script setup>
 import { nextTick, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { agentApi } from '../api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { agentApi, approvalApi } from '../api'
 
 const sessions = ref([])
 const sessionNo = ref('')
@@ -84,6 +97,64 @@ function newSession() {
   sessionNo.value = ''
   messages.value = []
   input.value = ''
+}
+
+async function renameSession(item) {
+  try {
+    const { value } = await ElMessageBox.prompt('输入新的会话标题', '重命名会话', {
+      inputValue: item.title,
+      inputValidator: (val) => (val && val.trim() ? true : '标题不能为空')
+    })
+    const updated = await agentApi.renameSession(item.sessionNo, value.trim())
+    item.title = updated.title
+    ElMessage.success('已重命名')
+  } catch (e) {
+    // 取消或失败
+  }
+}
+
+async function removeSession(item) {
+  try {
+    await ElMessageBox.confirm(`确认删除会话「${item.title}」？`, '删除会话', { type: 'warning' })
+    await agentApi.deleteSession(item.sessionNo)
+    if (sessionNo.value === item.sessionNo) {
+      newSession()
+    }
+    await loadSessions()
+    ElMessage.success('已删除')
+  } catch (e) {
+    // 取消或失败
+  }
+}
+
+async function handleApproval(msg, action) {
+  const meta = msg.card?.meta || {}
+  if (!meta.approvalId) {
+    ElMessage.error('未找到审批单，请到审批中心处理')
+    return
+  }
+  let comment = ''
+  if (action === 'REJECT') {
+    try {
+      const { value } = await ElMessageBox.prompt('请填写驳回意见', '驳回审批', {
+        inputValidator: (val) => (val && val.trim() ? true : '驳回意见不能为空')
+      })
+      comment = value.trim()
+    } catch (e) {
+      return
+    }
+  }
+  try {
+    const updated = await approvalApi.handle(meta.approvalId, { action, comment })
+    meta.status = updated?.status || (action === 'APPROVE' ? 'APPROVED' : 'REJECTED')
+    if (meta.status === 'PENDING') {
+      ElMessage.success('已通过第一位审批，等待复核')
+    } else {
+      ElMessage.success(action === 'APPROVE' ? '已通过' : '已驳回')
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '审批失败')
+  }
 }
 
 function safeParse(text) {
@@ -138,7 +209,7 @@ function handleEvent(raw) {
       last.card = payload
     }
   } else if (event === 'approval_required') {
-    ElMessage.warning(`操作需要审批（${payload.toolCode}），请到审批中心处理`)
+    ElMessage.warning(`操作需要审批（${payload.toolCode}），可在对话卡片中直接处理`)
   } else if (event === 'done') {
     if (payload.sessionNo) {
       sessionNo.value = payload.sessionNo
@@ -230,9 +301,24 @@ onMounted(loadSessions)
   margin-bottom: 8px;
 }
 .session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   padding: 8px;
   border-radius: 6px;
   cursor: pointer;
+}
+.session-main {
+  min-width: 0;
+  flex: 1;
+}
+.session-actions {
+  display: none;
+  flex-shrink: 0;
+}
+.session-item:hover .session-actions {
+  display: flex;
 }
 .session-item:hover,
 .session-item.active {
@@ -305,6 +391,16 @@ onMounted(loadSessions)
   border-top: 1px dashed #ebeef5;
   font-size: 12px;
   color: #606266;
+}
+.card-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #ebeef5;
+}
+.card-status {
+  font-size: 12px;
+  color: #909399;
 }
 .input-row {
   display: flex;

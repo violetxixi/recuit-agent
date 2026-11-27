@@ -2,6 +2,7 @@ package com.recruit.domain.dto;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 
 import java.math.BigDecimal;
@@ -52,7 +53,7 @@ public final class MailDtos {
 
     public record MailQuery(String keyword, String classifyStatus, Long jobId, String fromAddr,
                             String startTime, String endTime, Integer pageNum, Integer pageSize,
-                            String tag, String hasAttachment) {
+                            String tag, String hasAttachment, Long accountId) {
     }
 
     public record MailVO(Long id, Long accountId, String subject, String fromAddr, String fromName,
@@ -77,6 +78,21 @@ public final class MailDtos {
     }
 
     public record ClassifyRequest(@NotBlank String classifyStatus, Long jobId, String reason) {
+    }
+
+    /**
+     * 邮件批量操作（P1 FR-MAIL-06）：批量改判 / 批量打标签 / 批量归档。
+     */
+    public record BatchMailRequest(@NotEmpty List<Long> ids,
+                                   @NotBlank String action,
+                                   String classifyStatus, Long jobId,
+                                   List<String> tags, String reason) {
+    }
+
+    public record BatchMailItem(Long mailId, String status, String message) {
+    }
+
+    public record BatchMailResult(int total, int success, int failed, List<BatchMailItem> items) {
     }
 
     public record AttachmentUrlVO(String url, int expireSeconds) {

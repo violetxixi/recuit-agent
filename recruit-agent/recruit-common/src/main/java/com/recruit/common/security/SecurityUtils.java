@@ -36,4 +36,17 @@ public final class SecurityUtils {
     public static boolean hasPermission(String perm) {
         return currentUser().map(u -> u.getPermissions().contains(perm)).orElse(false);
     }
+
+    /**
+     * 当前用户数据范围；无登录上下文（定时任务/系统线程）按 ALL 处理。
+     */
+    public static String dataScope() {
+        return currentUser()
+                .map(u -> u.getDataScope() == null ? "SELF" : u.getDataScope())
+                .orElse("ALL");
+    }
+
+    public static Long deptId() {
+        return currentUser().map(LoginUser::getDeptId).orElse(null);
+    }
 }

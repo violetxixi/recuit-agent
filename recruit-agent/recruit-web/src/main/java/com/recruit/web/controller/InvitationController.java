@@ -8,6 +8,7 @@ import com.recruit.domain.dto.InvitationDtos;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -112,16 +113,55 @@ public class InvitationController {
         return R.ok(invitationService.templates());
     }
 
+    /**
+     * 模板管理列表：含停用模板。
+     */
+    @GetMapping("/invitation-templates/all")
+    @PreAuthorize("hasAuthority('recruit:template:list')")
+    public R<List<InvitationDtos.TemplateVO>> allTemplates() {
+        return R.ok(invitationService.adminTemplates());
+    }
+
+    @PostMapping("/invitation-templates")
+    @PreAuthorize("hasAuthority('recruit:template:edit')")
+    public R<InvitationDtos.TemplateVO> createTemplate(
+            @Valid @RequestBody InvitationDtos.TemplateSaveRequest request) {
+        return R.ok(invitationService.saveTemplate(null, request));
+    }
+
+    @PutMapping("/invitation-templates/{id}")
+    @PreAuthorize("hasAuthority('recruit:template:edit')")
+    public R<InvitationDtos.TemplateVO> updateTemplate(@PathVariable Long id,
+                                                       @Valid @RequestBody InvitationDtos.TemplateSaveRequest request) {
+        return R.ok(invitationService.saveTemplate(id, request));
+    }
+
+    @DeleteMapping("/invitation-templates/{id}")
+    @PreAuthorize("hasAuthority('recruit:template:edit')")
+    public R<Void> deleteTemplate(@PathVariable Long id) {
+        invitationService.deleteTemplate(id);
+        return R.ok();
+    }
+
     @PostMapping("/blacklist")
     @PreAuthorize("hasAuthority('recruit:blacklist:edit')")
     public R<InvitationDtos.BlacklistVO> addBlacklist(@RequestBody InvitationDtos.BlacklistRequest request) {
         return R.ok(invitationService.addBlacklist(request));
     }
 
+    @PostMapping("/blacklist/{id}/release")
+    @PreAuthorize("hasAuthority('recruit:blacklist:edit')")
+    public R<InvitationDtos.BlacklistVO> releaseBlacklist(@PathVariable Long id,
+                                                          @RequestBody(required = false)
+                                                          InvitationDtos.BlacklistReleaseRequest request) {
+        return R.ok(invitationService.releaseBlacklist(id, request == null ? null : request.reason()));
+    }
+
     @GetMapping("/blacklist")
     @PreAuthorize("hasAuthority('recruit:blacklist:list')")
-    public R<PageResult<InvitationDtos.BlacklistVO>> blacklist(@RequestParam(defaultValue = "1") Integer pageNum,
+    public R<PageResult<InvitationDtos.BlacklistVO>> blacklist(@RequestParam(required = false) String status,
+                                                              @RequestParam(defaultValue = "1") Integer pageNum,
                                                               @RequestParam(defaultValue = "10") Integer pageSize) {
-        return R.ok(invitationService.listBlacklist(pageNum, pageSize));
+        return R.ok(invitationService.listBlacklist(status, pageNum, pageSize));
     }
 }

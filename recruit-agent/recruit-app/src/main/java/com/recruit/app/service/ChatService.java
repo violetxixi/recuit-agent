@@ -7,6 +7,7 @@ import com.recruit.common.security.SecurityUtils;
 import com.recruit.common.util.IdGen;
 import com.recruit.common.util.JsonUtil;
 import com.recruit.domain.dto.AgentDtos;
+import com.recruit.domain.dto.ApprovalDtos;
 import com.recruit.domain.entity.AgentMessage;
 import com.recruit.domain.entity.AgentSession;
 import com.recruit.infra.llm.LlmClient;
@@ -43,6 +44,7 @@ public class ChatService {
     private final AgentSessionMapper sessionMapper;
     private final AgentMessageMapper messageMapper;
     private final ToolInvocationService toolInvocationService;
+    private final ApprovalService approvalService;
     private final LlmClient llmClient;
 
     public void stream(AgentDtos.ChatRequest request, SseEmitter emitter) {
@@ -75,11 +77,17 @@ public class ChatService {
                         event.put("status", result.status());
                         send(emitter, "tool", event);
                         if ("WAIT_APPROVAL".equals(result.status())) {
+                            ApprovalDtos.ApprovalVO approval = approvalService.findByBiz(
+                                    "TOOL", result.invocationId());
+                            Long approvalId = approval == null ? null : approval.id();
                             send(emitter, "approval_required", Map.of("toolCode", toolCode,
                                     "invocationId", result.invocationId(),
+                                    "approvalId", approvalId == null ? "" : approvalId,
                                     "expiresAt", String.valueOf(result.approvalDeadline())));
+                            card = approvalCard(toolCode, result, approvalId);
+                        } else {
+                            card = buildCard(toolCode, result.result());
                         }
-                        card = buildCard(toolCode, result.result());
                         answer.append(toolNarrative(toolCode, result)).append("\n\n");
                     } catch (BizException e) {
                         send(emitter, "tool", Map.of("toolCode", toolCode, "status", "FAILED"));
@@ -129,6 +137,8 @@ public class ChatService {
         LoginUser user = SecurityUtils.requireUser();
         return sessionMapper.selectList(new LambdaQueryWrapper<AgentSession>()
                         .eq(AgentSession::getUserId, user.getUserId())
+                        .and(w -> w.ne(AgentSession::getStatus, "DELETED")
+                                .or().isNull(AgentSession::getStatus))
                         .orderByDesc(AgentSession::getLastActiveTime)
                         .last("LIMIT 20"))
                 .stream()
@@ -138,10 +148,7 @@ public class ChatService {
 
     public List<AgentDtos.MessageVO> messages(String sessionNo) {
         LoginUser user = SecurityUtils.requireUser();
-        AgentSession session = sessionMapper.selectOne(new LambdaQueryWrapper<AgentSession>()
-                .eq(AgentSession::getSessionNo, sessionNo)
-                .eq(AgentSession::getUserId, user.getUserId())
-                .last("LIMIT 1"));
+        AgentSession session = requireOwnedSession(sessionNo, user);
         if (session == null) {
             return List.of();
         }
@@ -154,11 +161,54 @@ public class ChatService {
                 .toList();
     }
 
+    /**
+     * 会话重命名（FR-CHAT-04）。
+     */
+    public AgentDtos.SessionVO rename(String sessionNo, String title) {
+        LoginUser user = SecurityUtils.requireUser();
+        AgentSession session = requireOwnedSession(sessionNo, user);
+        if (session == null) {
+            throw new BizException(com.recruit.common.exception.ErrorCode.NOT_FOUND, "会话不存在");
+        }
+        if (!StringUtils.hasText(title)) {
+            throw new BizException(com.recruit.common.exception.ErrorCode.BAD_REQUEST, "会话标题不能为空");
+        }
+        String value = title.trim();
+        session.setTitle(value.length() > 60 ? value.substring(0, 60) : value);
+        sessionMapper.updateById(session);
+        return new AgentDtos.SessionVO(session.getId(), session.getSessionNo(),
+                session.getTitle(), session.getLastActiveTime());
+    }
+
+    /**
+     * 会话删除（FR-CHAT-04）：保留消息用于审计，仅从会话列表移除。
+     */
+    public void delete(String sessionNo) {
+        LoginUser user = SecurityUtils.requireUser();
+        AgentSession session = requireOwnedSession(sessionNo, user);
+        if (session == null) {
+            return;
+        }
+        session.setStatus("DELETED");
+        sessionMapper.updateById(session);
+    }
+
+    private AgentSession requireOwnedSession(String sessionNo, LoginUser user) {
+        return sessionMapper.selectOne(new LambdaQueryWrapper<AgentSession>()
+                .eq(AgentSession::getSessionNo, sessionNo)
+                .eq(AgentSession::getUserId, user.getUserId())
+                .and(w -> w.ne(AgentSession::getStatus, "DELETED")
+                        .or().isNull(AgentSession::getStatus))
+                .last("LIMIT 1"));
+    }
+
     private AgentSession resolveSession(String sessionNo, LoginUser user, String message) {
         if (StringUtils.hasText(sessionNo)) {
             AgentSession existing = sessionMapper.selectOne(new LambdaQueryWrapper<AgentSession>()
                     .eq(AgentSession::getSessionNo, sessionNo)
                     .eq(AgentSession::getUserId, user.getUserId())
+                    .and(w -> w.ne(AgentSession::getStatus, "DELETED")
+                            .or().isNull(AgentSession::getStatus))
                     .last("LIMIT 1"));
             if (existing != null) {
                 return existing;
@@ -240,6 +290,23 @@ public class ChatService {
         return "已执行 " + toolCode + "，返回 " + result.message() + "。";
     }
 
+    private AgentDtos.ChatCard approvalCard(String toolCode, AgentDtos.InvokeResult result, Long approvalId) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        Map<String, Object> item = new HashMap<>();
+        item.put("工具", toolCode);
+        item.put("风险等级", result.riskLevel());
+        item.put("状态", "待审批");
+        item.put("过期时间", result.approvalDeadline() == null ? "" : result.approvalDeadline());
+        items.add(item);
+        Map<String, Object> meta = new HashMap<>();
+        meta.put("approvalId", approvalId);
+        meta.put("invocationId", result.invocationId());
+        meta.put("toolCode", toolCode);
+        meta.put("riskLevel", result.riskLevel());
+        meta.put("status", "PENDING");
+        return new AgentDtos.ChatCard("APPROVAL", "需要审批的高风险调用", items, meta);
+    }
+
     private AgentDtos.ChatCard buildCard(String toolCode, Object result) {
         if (!(result instanceof Map<?, ?> map)) {
             return null;
@@ -269,7 +336,7 @@ public class ChatService {
             case "recruit.invitation.send" -> "邀约发送";
             default -> "工具结果";
         };
-        return new AgentDtos.ChatCard("LIST", title, items);
+        return new AgentDtos.ChatCard("LIST", title, items, null);
     }
 
     private String llmReply(Long sessionId, String message, String toolContext) {

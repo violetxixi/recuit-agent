@@ -37,6 +37,15 @@
           <span v-else class="muted">-</span>
         </template>
       </el-table-column>
+      <el-table-column label="日历" width="110">
+        <template #default="{ row }">
+          <el-tag v-if="row.calendarStatus" size="small"
+                  :type="row.calendarStatus === 'CANCELLED' || row.calendarStatus === 'DELETED' ? 'danger' : 'success'">
+            {{ row.calendarStatus }}
+          </el-tag>
+          <span v-else class="muted">-</span>
+        </template>
+      </el-table-column>
       <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="preview(row)">预览</el-button>

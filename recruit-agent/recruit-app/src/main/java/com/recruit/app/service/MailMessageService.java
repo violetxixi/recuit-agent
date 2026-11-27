@@ -39,6 +39,7 @@ public class MailMessageService {
     private final JobMapper jobMapper;
     private final ResumeParseService resumeParseService;
     private final StorageService storageService;
+    private final DataScopeService dataScopeService;
 
     public PageResult<MailDtos.MailVO> page(MailDtos.MailQuery query) {
         int pageNum = query.pageNum() == null ? 1 : query.pageNum();
@@ -47,6 +48,7 @@ public class MailMessageService {
                 .eq(MailMessage::getDelFlag, "0")
                 .eq(StringUtils.hasText(query.classifyStatus()), MailMessage::getClassifyStatus, query.classifyStatus())
                 .eq(query.jobId() != null, MailMessage::getJobId, query.jobId())
+                .eq(query.accountId() != null, MailMessage::getAccountId, query.accountId())
                 .like(StringUtils.hasText(query.fromAddr()), MailMessage::getFromAddr, query.fromAddr())
                 .and(StringUtils.hasText(query.keyword()), w -> w
                         .like(MailMessage::getSubject, query.keyword())
@@ -57,6 +59,7 @@ public class MailMessageService {
                 .eq(StringUtils.hasText(query.hasAttachment()), MailMessage::getHasAttachment,
                         query.hasAttachment())
                 .orderByDesc(MailMessage::getReceivedTime);
+        dataScopeService.applyByMailAccount(wrapper, MailMessage::getAccountId);
         Page<MailMessage> page = mailMessageMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
         List<MailDtos.MailVO> rows = page.getRecords().stream().map(this::toVo).toList();
         return PageResult.of(rows, page.getTotal(), pageNum, pageSize);
@@ -91,7 +94,7 @@ public class MailMessageService {
         }
         mailMessageMapper.updateById(mail);
         if (MailStatus.RESUME.name().equals(request.classifyStatus()) && mail.getCandidateId() == null) {
-            resumeParseService.parseMail(mail.getId(), null);
+            resumeParseService.parseMail(mail.getId(), com.recruit.common.security.SecurityUtils.userId());
         }
         return toVo(requireMail(id));
     }
@@ -110,6 +113,73 @@ public class MailMessageService {
                 .set(MailMessage::getTagsJson, tags.isEmpty() ? null : JsonUtil.safeJson(tags)));
         mail.setTagsJson(tags.isEmpty() ? null : JsonUtil.safeJson(tags));
         return toVo(mail);
+    }
+
+    /**
+     * 邮件批量操作（FR-MAIL-06）：批量改判 / 打标签 / 归档，逐条执行且单条失败不阻断。
+     */
+    public MailDtos.BatchMailResult batch(MailDtos.BatchMailRequest request) {
+        List<Long> ids = request.ids().stream().filter(java.util.Objects::nonNull)
+                .distinct().limit(100).toList();
+        if (ids.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请选择要操作的邮件");
+        }
+        String action = request.action() == null ? "" : request.action().toUpperCase();
+        if (!List.of("RECLASSIFY", "TAG_ADD", "TAG_REMOVE", "ARCHIVE").contains(action)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的批量动作: " + request.action());
+        }
+        if ("RECLASSIFY".equals(action) && !StringUtils.hasText(request.classifyStatus())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "批量改判需要指定目标分类");
+        }
+        if (("TAG_ADD".equals(action) || "TAG_REMOVE".equals(action))
+                && (request.tags() == null || request.tags().isEmpty())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "批量标签操作需要指定标签");
+        }
+        List<MailDtos.BatchMailItem> items = new ArrayList<>();
+        int success = 0;
+        int failed = 0;
+        for (Long id : ids) {
+            try {
+                switch (action) {
+                    case "RECLASSIFY" -> reclassify(id, new MailDtos.ClassifyRequest(
+                            request.classifyStatus(), request.jobId(), request.reason()));
+                    case "ARCHIVE" -> archive(id);
+                    case "TAG_ADD" -> mergeTags(id, request.tags(), true);
+                    case "TAG_REMOVE" -> mergeTags(id, request.tags(), false);
+                    default -> throw new BizException(ErrorCode.BAD_REQUEST, "不支持的批量动作");
+                }
+                success++;
+                items.add(new MailDtos.BatchMailItem(id, "SUCCESS", "处理成功"));
+            } catch (Exception e) {
+                failed++;
+                items.add(new MailDtos.BatchMailItem(id, "FAILED", e.getMessage()));
+            }
+        }
+        return new MailDtos.BatchMailResult(ids.size(), success, failed, items);
+    }
+
+    private void archive(Long id) {
+        MailMessage mail = requireMail(id);
+        mailMessageMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<MailMessage>()
+                .eq(MailMessage::getId, mail.getId())
+                .set(MailMessage::getClassifyStatus, MailStatus.ARCHIVED.name()));
+    }
+
+    private void mergeTags(Long id, List<String> input, boolean add) {
+        MailMessage mail = requireMail(id);
+        List<String> tags = new ArrayList<>(parseTags(mail.getTagsJson()));
+        for (String tag : input) {
+            if (!StringUtils.hasText(tag)) {
+                continue;
+            }
+            String value = tag.trim();
+            if (add && !tags.contains(value)) {
+                tags.add(value);
+            } else if (!add) {
+                tags.remove(value);
+            }
+        }
+        updateTags(id, new MailDtos.TagUpdateRequest(tags));
     }
 
     public byte[] downloadAttachment(Long attachmentId) {
@@ -133,6 +203,7 @@ public class MailMessageService {
         if (mail == null) {
             throw new BizException(ErrorCode.RECRUIT_EMAIL_NOT_FOUND);
         }
+        dataScopeService.assertMailAccount(mail.getAccountId());
         return mail;
     }
 

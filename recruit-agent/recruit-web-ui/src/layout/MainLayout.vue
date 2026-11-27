@@ -3,10 +3,18 @@
     <el-aside width="220px" class="aside">
       <div class="logo">招聘邮箱监理</div>
       <el-menu :default-active="$route.path" router class="menu">
+        <el-menu-item index="/dashboard">招聘工作台</el-menu-item>
         <el-menu-item index="/mail/accounts">邮箱账户</el-menu-item>
         <el-menu-item index="/mails">邮件监理</el-menu-item>
+        <el-menu-item index="/resumes">简历管理</el-menu-item>
+        <el-menu-item index="/jobs">JD 与门槛</el-menu-item>
         <el-menu-item index="/matches">岗位与匹配</el-menu-item>
         <el-menu-item index="/invitations">面试邀约</el-menu-item>
+        <el-menu-item index="/templates">邀约模板</el-menu-item>
+        <el-menu-item index="/blacklist">黑名单</el-menu-item>
+        <el-menu-item index="/tasks">任务中心</el-menu-item>
+        <el-menu-item index="/audit">审计日志</el-menu-item>
+        <el-menu-item index="/configs">系统配置</el-menu-item>
         <el-menu-item index="/approvals">审批中心</el-menu-item>
         <el-menu-item index="/agent/chat">Agent 对话</el-menu-item>
         <el-menu-item index="/agent/tools">Agent 治理</el-menu-item>
@@ -24,12 +32,14 @@
         <router-view />
       </el-main>
     </el-container>
+    <ChatDrawer />
   </el-container>
 </template>
 
 <script setup>
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../store/auth'
+import ChatDrawer from '../components/ChatDrawer.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -47,6 +57,7 @@ function logout() {
 .aside {
   background: #001529;
   color: #fff;
+  overflow-y: auto;
 }
 .logo {
   height: 60px;

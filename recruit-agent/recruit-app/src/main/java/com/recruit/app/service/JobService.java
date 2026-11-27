@@ -30,12 +30,15 @@ public class JobService {
     private final JobMapper jobMapper;
     private final JdSettingMapper jdSettingMapper;
     private final MatchMapper matchMapper;
+    private final DataScopeService dataScopeService;
 
     public List<MatchDtos.JobVO> list(String status) {
-        List<Job> jobs = jobMapper.selectList(new LambdaQueryWrapper<Job>()
+        LambdaQueryWrapper<Job> wrapper = new LambdaQueryWrapper<Job>()
                 .eq(Job::getDelFlag, "0")
                 .eq(StringUtils.hasText(status), Job::getStatus, status)
-                .orderByDesc(Job::getId));
+                .orderByDesc(Job::getId);
+        dataScopeService.applyDirect(wrapper, Job::getDeptId, Job::getOwnerUserId);
+        List<Job> jobs = jobMapper.selectList(wrapper);
         return jobs.stream().map(this::toVo).toList();
     }
 
@@ -116,6 +119,7 @@ public class JobService {
         if (job == null || !"0".equals(job.getDelFlag())) {
             throw new BizException(ErrorCode.RECRUIT_JOB_NOT_FOUND);
         }
+        dataScopeService.assertJob(job.getId());
         return job;
     }
 

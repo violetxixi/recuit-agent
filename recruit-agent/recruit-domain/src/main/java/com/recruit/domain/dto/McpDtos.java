@@ -33,12 +33,21 @@ public final class McpDtos {
     public record AuthorizeRequest(String riskLevel, String requiredPermission, String approvalPolicy) {
     }
 
+    /**
+     * MCP 资产（工具/资源/提示词）统一视图。
+     */
+    public record AssetVO(Long id, Long serverId, String assetType, String name,
+                          String namespacedCode, String resourceUri, String description,
+                          String riskLevel, String authorized, String status,
+                          String paramSchema, LocalDateTime lastDiscoverTime) {
+    }
+
     public record CallRequest(Map<String, Object> arguments) {
     }
 
     public record CallResult(Object result, boolean error, long elapsedMs) {
     }
 
-    public record DiscoverResult(int discovered, int total) {
+    public record DiscoverResult(int tools, int resources, int prompts, int total) {
     }
 }

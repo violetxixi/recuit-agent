@@ -146,7 +146,7 @@ WHERE perm_code IN (
  'recruit:menu:invitation','recruit:menu:agent','recruit:menu:task',
  'recruit:mail:list','recruit:mail:authorize','recruit:mail:edit','recruit:mail:sync',
  'recruit:email:list','recruit:email:query','recruit:email:edit',
- 'recruit:resume:list','recruit:resume:query','recruit:resume:edit','recruit:resume:download','recruit:resume:confirm',
+ 'recruit:resume:list','recruit:resume:query','recruit:resume:edit','recruit:resume:download','recruit:resume:confirm','recruit:resume:ocr',
  'recruit:jd:list','recruit:jd:query',
  'recruit:match:run','recruit:match:list','recruit:match:query','recruit:match:decide',
  'recruit:invitation:list','recruit:invitation:query','recruit:invitation:draft',
@@ -330,7 +330,7 @@ VALUES
   '附件是我的简历，麻烦查收。', '1', 'RESUME', 0.880, '主题含“简历投递”', NULL, NULL),
  (3, 1, '<demo-003@mail.com>', 103, '关于面试安排的咨询', 'wangwu@mail.com', '王五', 'hr@demo.local',
   DATE_SUB(NOW(3), INTERVAL 5 HOUR), DATE_SUB(NOW(3), INTERVAL 5 HOUR),
-  '您好，请问上次面试结果什么时候可以反馈？', '0', 'NEED_REVIEW', 0.520, '无简历附件，语义不明确，转人工')
+  '您好，请问上次面试结果什么时候可以反馈？', '0', 'NEED_REVIEW', 0.520, '无简历附件，语义不明确，转人工', NULL, NULL)
 ON DUPLICATE KEY UPDATE subject = VALUES(subject);
 
 INSERT INTO t_recruit_match

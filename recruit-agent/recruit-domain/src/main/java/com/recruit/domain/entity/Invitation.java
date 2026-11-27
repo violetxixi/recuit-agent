@@ -42,6 +42,13 @@ public class Invitation {
     private String responseStatus;
     private LocalDateTime responseTime;
     private String responseNote;
+    /** 外部日历提供方：CALDAV / FEISHU */
+    private String calendarProvider;
+    /** 外部日历事件 ID 或 CalDAV 资源地址 */
+    private String calendarEventId;
+    private LocalDateTime calendarSyncTime;
+    /** 外部日历状态：ACTIVE/CANCELLED/DELETED */
+    private String calendarStatus;
     private LocalDateTime replyTime;
     private Long createBy;
     private Long updateBy;

@@ -26,5 +26,9 @@ public class AuditLog {
     private String failReason;
     private String paramsMasked;
     private String traceId;
+    /** 上一条审计记录哈希，用于哈希链防篡改 */
+    private String prevHash;
+    /** 当前记录哈希（包含 prevHash） */
+    private String entryHash;
     private LocalDateTime eventTime;
 }

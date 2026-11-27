@@ -42,6 +42,7 @@ public class McpInvokeService {
 
     public Object call(String toolCode, Map<String, Object> arguments) {
         McpTool tool = mcpToolMapper.selectOne(new LambdaQueryWrapper<McpTool>()
+                .eq(McpTool::getTenantId, 0L)
                 .eq(McpTool::getNamespacedCode, toolCode)
                 .eq(McpTool::getAuthorized, "1")
                 .last("LIMIT 1"));

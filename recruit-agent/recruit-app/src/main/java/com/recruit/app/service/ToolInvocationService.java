@@ -26,6 +26,9 @@ import com.recruit.infra.mapper.ResumeMapper;
 import com.recruit.infra.mapper.TaskMapper;
 import com.recruit.infra.mapper.ToolInvocationMapper;
 import com.recruit.infra.redis.RateLimiter;
+import com.recruit.infra.sandbox.SandboxExecutor;
+import com.recruit.infra.sandbox.SandboxRequest;
+import com.recruit.infra.sandbox.SandboxResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -67,12 +70,14 @@ public class ToolInvocationService {
     private final MailMessageService mailMessageService;
     private final ResumeParseService resumeParseService;
     private final MatchService matchService;
+    private final DataScopeService dataScopeService;
     private final InvitationService invitationService;
     private final RateLimiter rateLimiter;
     private final AuditService auditService;
     private final ApplicationEventPublisher eventPublisher;
     private final McpInvokeService mcpInvokeService;
     private final RecruitMetrics recruitMetrics;
+    private final SandboxExecutor sandboxExecutor;
 
     public AgentDtos.InvokeResult invoke(AgentDtos.InvokeRequest request) {
         LoginUser user = SecurityUtils.requireUser();
@@ -270,7 +275,7 @@ public class ToolInvocationService {
                     str(p, "keyword"), str(p, "classifyStatus"), longVal(p, "jobId"), str(p, "fromAddr"),
                     str(p, "dateFrom"), str(p, "dateTo"), 1,
                     Math.min(intVal(p, "pageSize", intVal(p, "limit", 20)), 50),
-                    str(p, "tag"), str(p, "hasAttachment")));
+                    str(p, "tag"), str(p, "hasAttachment"), longVal(p, "accountId")));
             case "recruit.mail.detail" -> mailMessageService.detail(requireLong(p, "mailId"));
             case "recruit.resume.get" -> resumeParseService.detail(resolveResumeId(p));
             case "recruit.candidate.search" -> searchCandidates(p);
@@ -287,19 +292,56 @@ public class ToolInvocationService {
             case "recruit.invitation.submit" -> invitationService.submit(requireLong(p, "invitationId"));
             case "recruit.invitation.send" -> invitationService.send(requireLong(p, "invitationId"));
             case "recruit.candidate.updateStatus" -> updateCandidateStatus(p);
+            case "recruit.sandbox.exec" -> sandboxExecute(p);
             case "recruit.task.status" -> requireTask(requireLong(p, "taskId"));
             default -> throw new BizException(ErrorCode.RECRUIT_TOOL_NOT_FOUND, "未实现的工具: " + toolCode);
         };
     }
 
-    private Object searchCandidates(Map<String, Object> p) {
-        LambdaQueryWrapper<Candidate> wrapper = new LambdaQueryWrapper<Candidate>()
+    /**
+     * 受控沙箱执行：仅在 recruit.sandbox.mode=docker 时可用，命令以参数列表传递，禁止 shell 拼接。
+     */
+    private Object sandboxExecute(Map<String, Object> p) {
+        if (!sandboxExecutor.available()) {
+            throw new BizException(ErrorCode.RECRUIT_TOOL_SANDBOX_DENIED,
+                    "沙箱未启用，请配置 recruit.sandbox.mode=docker");
+        }
+        List<String> command = new ArrayList<>();
+        Object raw = p.get("command");
+        if (raw instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    command.add(String.valueOf(item));
+                }
+            }
+        } else if (raw != null && StringUtils.hasText(String.valueOf(raw))) {
+            command.add(String.valueOf(raw));
+        }
+        if (command.isEmpty()) {
+            throw new BizException(ErrorCode.RECRUIT_TOOL_SCHEMA_INVALID, "缺少必填参数: command");
+        }
+        Long timeout = longVal(p, "timeoutMs");
+        // 镜像仅使用服务端配置，禁止调用方指定任意镜像
+        SandboxResult result = sandboxExecutor.execute(new SandboxRequest(
+                null, command, Map.of(), timeout));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("success", result.success());
+        payload.put("exitCode", result.exitCode());
+        payload.put("stdout", result.stdout());
+        payload.put("stderr", result.stderr());
+        payload.put("elapsedMs", result.elapsedMs());
+        payload.put("truncated", result.truncated());
+        return payload;
+    }
+
+    private Object searchCandidates(Map<String, Object> p) {        LambdaQueryWrapper<Candidate> wrapper = new LambdaQueryWrapper<Candidate>()
                 .eq(Candidate::getDelFlag, "0")
                 .like(StringUtils.hasText(str(p, "keyword")), Candidate::getName, str(p, "keyword"))
                 .eq(StringUtils.hasText(str(p, "city")), Candidate::getCity, str(p, "city"))
                 .eq(StringUtils.hasText(str(p, "status")), Candidate::getStatus, str(p, "status"))
                 .orderByDesc(Candidate::getId)
                 .last("LIMIT " + Math.min(intVal(p, "pageSize", 20), 50));
+        dataScopeService.applyDirect(wrapper, Candidate::getDeptId, Candidate::getOwnerUserId);
         return candidateMapper.selectList(wrapper).stream()
                 .map(c -> Map.of(
                         "id", c.getId(),
@@ -324,6 +366,7 @@ public class ToolInvocationService {
         if (candidate == null || !"0".equals(candidate.getDelFlag())) {
             throw new BizException(ErrorCode.NOT_FOUND, "候选人不存在");
         }
+        dataScopeService.assertCandidate(candidateId);
         String before = candidate.getStatus();
         candidate.setStatus(status);
         candidateMapper.updateById(candidate);
@@ -356,6 +399,7 @@ public class ToolInvocationService {
         if (candidate == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "未找到候选人: " + name);
         }
+        dataScopeService.assertCandidate(candidate.getId());
         Resume resume = resumeMapper.selectOne(new LambdaQueryWrapper<Resume>()
                 .eq(Resume::getCandidateId, candidate.getId())
                 .eq(Resume::getIsCurrent, "1")

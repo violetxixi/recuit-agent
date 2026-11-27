@@ -20,6 +20,7 @@
       </el-table-column>
       <el-table-column prop="lastSyncStatus" label="最近同步" width="110" />
       <el-table-column prop="lastSyncTime" label="同步时间" min-width="160" />
+      <el-table-column prop="lastError" label="最近错误" min-width="220" show-overflow-tooltip />
       <el-table-column label="操作" width="200" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="sync(row)">同步</el-button>
@@ -153,9 +154,24 @@ async function save() {
 }
 
 async function sync(row) {
-  const result = await accountApi.sync(row.id)
-  ElMessage.success(`已提交同步任务 ${result.taskNo}`)
-  setTimeout(load, 1500)
+  const before = row.lastSyncTime
+  await accountApi.sync(row.id)
+  ElMessage.success('已提交同步任务')
+  // 轮询同步状态，成功/失败都给出明确提示（原实现只提示“已提交”，失败无感知）
+  for (let i = 0; i < 20; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    const status = await accountApi.status(row.id)
+    if (!status.lastSyncTime || status.lastSyncTime === before) {
+      continue
+    }
+    if (status.lastSyncStatus === 'SUCCESS') {
+      ElMessage.success('同步完成，可在“邮件管理”中查看新邮件')
+    } else {
+      ElMessage.error(`同步失败：${status.lastError || '未知错误'}`)
+    }
+    break
+  }
+  load()
 }
 
 async function remove(row) {

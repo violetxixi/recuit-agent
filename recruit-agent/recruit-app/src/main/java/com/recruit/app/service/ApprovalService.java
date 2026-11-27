@@ -91,6 +91,17 @@ public class ApprovalService {
         return toVo(require(id));
     }
 
+    /**
+     * 按业务类型与业务 ID 查找审批单，供对话内审批卡片使用。
+     */
+    public ApprovalDtos.ApprovalVO findByBiz(String bizType, Long bizId) {
+        Approval approval = approvalMapper.selectOne(new LambdaQueryWrapper<Approval>()
+                .eq(Approval::getBizType, bizType)
+                .eq(Approval::getBizId, bizId)
+                .last("LIMIT 1"));
+        return approval == null ? null : toVo(approval);
+    }
+
     public ApprovalDtos.PendingCount pendingCount() {
         LoginUser user = SecurityUtils.requireUser();
         Long pending = approvalMapper.selectCount(new LambdaQueryWrapper<Approval>()

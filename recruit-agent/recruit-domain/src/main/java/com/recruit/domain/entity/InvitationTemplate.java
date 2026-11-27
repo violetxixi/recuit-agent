@@ -20,4 +20,5 @@ public class InvitationTemplate {
     private String status;
     private Integer version;
     private String delFlag;
+    private Long deletedSeq;
 }

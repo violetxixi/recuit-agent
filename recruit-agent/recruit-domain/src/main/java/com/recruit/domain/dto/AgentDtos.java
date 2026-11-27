@@ -59,6 +59,16 @@ public final class AgentDtos {
                             String cardJson, LocalDateTime createTime) {
     }
 
-    public record ChatCard(String type, String title, List<Map<String, Object>> items) {
+    /**
+     * 对话卡片。meta 用于承载审批卡片等结构化上下文（如 approvalId/invocationId）。
+     */
+    public record ChatCard(String type, String title, List<Map<String, Object>> items,
+                           Map<String, Object> meta) {
+    }
+
+    /**
+     * 会话重命名。
+     */
+    public record SessionUpdateRequest(String title) {
     }
 }

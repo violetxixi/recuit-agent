@@ -77,4 +77,28 @@ public class McpController {
     public R<McpDtos.ToolVO> offline(@PathVariable Long id) {
         return R.ok(mcpServerService.offline(id));
     }
+
+    /**
+     * 统一资产列表（P1 FR-MCP-02）：工具 / 资源 / 提示词。
+     */
+    @GetMapping("/assets")
+    @PreAuthorize("hasAuthority('recruit:mcp:server:list')")
+    public R<List<McpDtos.AssetVO>> assets(@RequestParam(required = false) Long serverId,
+                                           @RequestParam(required = false) String type) {
+        return R.ok(mcpServerService.assets(serverId, type));
+    }
+
+    @PostMapping("/assets/{id}/authorize")
+    @PreAuthorize("hasAuthority('recruit:mcp:edit')")
+    public R<McpDtos.ToolVO> authorizeAsset(@PathVariable Long id,
+                                            @RequestBody(required = false) McpDtos.AuthorizeRequest request) {
+        return R.ok(mcpServerService.authorize(id,
+                request == null ? new McpDtos.AuthorizeRequest(null, null, null) : request));
+    }
+
+    @PostMapping("/assets/{id}/offline")
+    @PreAuthorize("hasAuthority('recruit:mcp:edit')")
+    public R<McpDtos.ToolVO> offlineAsset(@PathVariable Long id) {
+        return R.ok(mcpServerService.offline(id));
+    }
 }

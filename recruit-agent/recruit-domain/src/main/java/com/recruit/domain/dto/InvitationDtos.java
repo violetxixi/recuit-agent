@@ -38,17 +38,27 @@ public final class InvitationDtos {
                                String interviewer, String status, String approvalComment,
                                LocalDateTime sentTime, Integer retryCount, String lastError,
                                LocalDateTime createTime, String icsContent,
-                               String confirmToken, String responseStatus) {
+                               String confirmToken, String responseStatus,
+                               String calendarProvider, String calendarStatus,
+                               LocalDateTime calendarSyncTime) {
     }
 
     public record SendResult(Long invitationId, String status, String message) {
     }
 
     public record TemplateVO(Long id, String templateCode, String templateName, String subjectTpl,
-                             String bodyTpl, boolean isDefault) {
+                             String bodyTpl, String variablesJson, boolean isDefault, String status) {
+    }
+
+    public record TemplateSaveRequest(@NotBlank String templateCode, @NotBlank String templateName,
+                                      @NotBlank String subjectTpl, @NotBlank String bodyTpl,
+                                      String variablesJson, Boolean isDefault, String status) {
     }
 
     public record BlacklistRequest(String email, Long candidateId, String source, String reason) {
+    }
+
+    public record BlacklistReleaseRequest(String reason) {
     }
 
     public record BlacklistVO(Long id, String emailMask, String phoneMask, String source,

@@ -24,6 +24,7 @@ import com.recruit.domain.entity.MatchRecord;
 import com.recruit.domain.entity.Resume;
 import com.recruit.domain.enums.InvitationStatus;
 import com.recruit.infra.mail.MailGateway;
+import com.recruit.infra.calendar.CalendarProvider;
 import com.recruit.infra.mapper.BlacklistMapper;
 import com.recruit.infra.mapper.CandidateMapper;
 import com.recruit.infra.mapper.InvitationMapper;
@@ -76,6 +77,8 @@ public class InvitationService {
     private final ApplicationEventPublisher eventPublisher;
     private final MailOAuthService mailOAuthService;
     private final RecruitMetrics recruitMetrics;
+    private final CalendarProvider calendarProvider;
+    private final DataScopeService dataScopeService;
 
     @Transactional
     public InvitationDtos.InvitationVO draft(InvitationDtos.DraftRequest request) {
@@ -252,6 +255,10 @@ public class InvitationService {
         if (!StringUtils.hasText(invitation.getConfirmToken())) {
             invitation.setConfirmToken(IdGen.token());
         }
+        // 发送前按最终邀约 ID 重建 ICS，保证日历 UID 与外部事件一致
+        invitation.setIcsContent(buildIcs(invitation.getSubject(), invitation.getBodySnapshot(),
+                invitation.getInterviewTime(), invitation.getLocation(), invitation.getToEmail(),
+                invitation.getId()));
         invitationMapper.updateById(invitation);
 
         try {
@@ -266,6 +273,7 @@ public class InvitationService {
             invitation.setNextRetryTime(null);
             invitation.setLastError(null);
             invitationMapper.updateById(invitation);
+            syncCalendar(invitation);
             auditService.record("INVITATION", "SEND", "INVITATION", String.valueOf(id),
                     "SUCCESS", Map.of("to", invitation.getToEmail()), null);
             recruitMetrics.inviteSent(true);
@@ -391,6 +399,7 @@ public class InvitationService {
                 .ge(start != null, Invitation::getCreateTime, start)
                 .le(end != null, Invitation::getCreateTime, end)
                 .orderByDesc(Invitation::getId);
+        dataScopeService.applyByCandidate(wrapper, Invitation::getCandidateId);
         Page<Invitation> page = invitationMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
         List<InvitationDtos.InvitationVO> rows = new ArrayList<>();
         for (Invitation invitation : page.getRecords()) {
@@ -409,9 +418,103 @@ public class InvitationService {
                         .eq(InvitationTemplate::getStatus, "ENABLED")
                         .orderByDesc(InvitationTemplate::getId))
                 .stream()
-                .map(t -> new InvitationDtos.TemplateVO(t.getId(), t.getTemplateCode(), t.getTemplateName(),
-                        t.getSubjectTpl(), t.getBodyTpl(), "1".equals(t.getIsDefault())))
+                .map(this::toTemplateVo)
                 .toList();
+    }
+
+    /**
+     * 模板管理列表：包含停用模板，供模板维护页使用。
+     */
+    public List<InvitationDtos.TemplateVO> adminTemplates() {
+        return templateMapper.selectList(new LambdaQueryWrapper<InvitationTemplate>()
+                        .eq(InvitationTemplate::getDelFlag, "0")
+                        .orderByDesc(InvitationTemplate::getId))
+                .stream()
+                .map(this::toTemplateVo)
+                .toList();
+    }
+
+    @Transactional
+    public InvitationDtos.TemplateVO saveTemplate(Long id, InvitationDtos.TemplateSaveRequest request) {
+        String code = request.templateCode().trim();
+        InvitationTemplate exists = templateMapper.selectOne(new LambdaQueryWrapper<InvitationTemplate>()
+                .eq(InvitationTemplate::getTemplateCode, code)
+                .eq(InvitationTemplate::getDelFlag, "0")
+                .last("LIMIT 1"));
+        if (exists != null && !exists.getId().equals(id)) {
+            throw new BizException(ErrorCode.CONFLICT, "模板编码已存在: " + code);
+        }
+        InvitationTemplate template = id == null ? new InvitationTemplate() : templateMapper.selectById(id);
+        if (template == null || (id != null && !"0".equals(template.getDelFlag()))) {
+            throw new BizException(ErrorCode.NOT_FOUND, "邀约模板不存在");
+        }
+        boolean created = id == null;
+        template.setTemplateCode(code);
+        template.setTemplateName(request.templateName().trim());
+        template.setSubjectTpl(request.subjectTpl());
+        template.setBodyTpl(request.bodyTpl());
+        template.setVariablesJson(request.variablesJson());
+        template.setStatus(StringUtils.hasText(request.status())
+                ? request.status().toUpperCase() : "ENABLED");
+        template.setIsDefault(Boolean.TRUE.equals(request.isDefault()) ? "1" : "0");
+        if (created) {
+            template.setChannel("EMAIL");
+            template.setVersion(1);
+            template.setDelFlag("0");
+            templateMapper.insert(template);
+        } else {
+            templateMapper.updateById(template);
+        }
+        if ("1".equals(template.getIsDefault())) {
+            // 默认模板全局唯一
+            InvitationTemplate update = new InvitationTemplate();
+            update.setIsDefault("0");
+            templateMapper.update(update, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<InvitationTemplate>()
+                    .eq(InvitationTemplate::getDelFlag, "0")
+                    .ne(InvitationTemplate::getId, template.getId())
+                    .eq(InvitationTemplate::getIsDefault, "1"));
+        }
+        auditService.record("INVITATION_TEMPLATE", created ? "CREATE" : "UPDATE",
+                "INVITATION_TEMPLATE", String.valueOf(template.getId()), "SUCCESS",
+                Map.of("templateCode", code), null);
+        return toTemplateVo(template);
+    }
+
+    @Transactional
+    public void deleteTemplate(Long id) {
+        InvitationTemplate template = templateMapper.selectById(id);
+        if (template == null || !"0".equals(template.getDelFlag())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "邀约模板不存在");
+        }
+        if ("1".equals(template.getIsDefault())) {
+            throw new BizException(ErrorCode.CONFLICT, "默认模板不能删除，请先设置其他模板为默认");
+        }
+        template.setDelFlag("2");
+        template.setDeletedSeq(id);
+        templateMapper.updateById(template);
+        auditService.record("INVITATION_TEMPLATE", "DELETE", "INVITATION_TEMPLATE",
+                String.valueOf(id), "SUCCESS", null, null);
+    }
+
+    @Transactional
+    public InvitationDtos.BlacklistVO releaseBlacklist(Long id, String reason) {
+        Blacklist blacklist = blacklistMapper.selectById(id);
+        if (blacklist == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "黑名单记录不存在");
+        }
+        if (!"ACTIVE".equals(blacklist.getStatus())) {
+            throw new BizException(ErrorCode.CONFLICT, "该记录已解除");
+        }
+        blacklist.setStatus("RELEASED");
+        blacklist.setReleaseBy(SecurityUtils.userId());
+        blacklist.setReleaseTime(LocalDateTime.now());
+        blacklist.setReleaseReason(reason);
+        blacklistMapper.updateById(blacklist);
+        auditService.record("BLACKLIST", "RELEASE", "BLACKLIST", String.valueOf(id),
+                "SUCCESS", Map.of("reason", String.valueOf(reason)), null);
+        return new InvitationDtos.BlacklistVO(blacklist.getId(), blacklist.getEmailMask(),
+                blacklist.getPhoneMask(), blacklist.getSource(), blacklist.getReason(),
+                blacklist.getStatus(), LocalDateTime.now());
     }
 
     @Transactional
@@ -432,9 +535,11 @@ public class InvitationService {
                 blacklist.getSource(), blacklist.getReason(), blacklist.getStatus(), LocalDateTime.now());
     }
 
-    public PageResult<InvitationDtos.BlacklistVO> listBlacklist(int pageNum, int pageSize) {
+    public PageResult<InvitationDtos.BlacklistVO> listBlacklist(String status, int pageNum, int pageSize) {
         Page<Blacklist> page = blacklistMapper.selectPage(new Page<>(pageNum, pageSize),
-                new LambdaQueryWrapper<Blacklist>().eq(Blacklist::getStatus, "ACTIVE")
+                new LambdaQueryWrapper<Blacklist>()
+                        .eq(StringUtils.hasText(status), Blacklist::getStatus,
+                                StringUtils.hasText(status) ? status.toUpperCase() : null)
                         .orderByDesc(Blacklist::getId));
         return PageResult.of(page.getRecords().stream()
                         .map(b -> new InvitationDtos.BlacklistVO(b.getId(), b.getEmailMask(), b.getPhoneMask(),
@@ -443,11 +548,18 @@ public class InvitationService {
                 page.getTotal(), pageNum, pageSize);
     }
 
+    private InvitationDtos.TemplateVO toTemplateVo(InvitationTemplate template) {
+        return new InvitationDtos.TemplateVO(template.getId(), template.getTemplateCode(),
+                template.getTemplateName(), template.getSubjectTpl(), template.getBodyTpl(),
+                template.getVariablesJson(), "1".equals(template.getIsDefault()), template.getStatus());
+    }
+
     public Invitation requireInvitation(Long id) {
         Invitation invitation = invitationMapper.selectById(id);
         if (invitation == null || !"0".equals(invitation.getDelFlag())) {
             throw new BizException(ErrorCode.RECRUIT_INVITATION_NOT_FOUND);
         }
+        dataScopeService.assertCandidate(invitation.getCandidateId());
         return invitation;
     }
 
@@ -586,6 +698,74 @@ public class InvitationService {
         }
     }
 
+    /**
+     * 发送成功后同步外部日历（P1 FR-INVITE-05）。失败仅记录审计，不影响发信结果。
+     */
+    private void syncCalendar(Invitation invitation) {
+        if (!calendarProvider.available()) {
+            return;
+        }
+        try {
+            String eventId = calendarProvider.publish(invitation, invitation.getIcsContent());
+            if (StringUtils.hasText(eventId)) {
+                invitation.setCalendarProvider(calendarProvider.providerName());
+                invitation.setCalendarEventId(eventId);
+                invitation.setCalendarStatus("ACTIVE");
+                invitation.setCalendarSyncTime(LocalDateTime.now());
+                invitationMapper.updateById(invitation);
+                auditService.record("INVITATION", "CALENDAR_SYNC", "INVITATION",
+                        String.valueOf(invitation.getId()), "SUCCESS",
+                        Map.of("provider", calendarProvider.providerName()), null);
+            }
+        } catch (Exception e) {
+            log.warn("邀约日历同步失败 id={}: {}", invitation.getId(), e.getMessage());
+            auditService.record("INVITATION", "CALENDAR_SYNC", "INVITATION",
+                    String.valueOf(invitation.getId()), "FAILED",
+                    Map.of("provider", calendarProvider.providerName()), e.getMessage());
+        }
+    }
+
+    /**
+     * 日历双向同步：拉取外部事件状态并回写邀约（P1 FR-INVITE-05）。
+     * 返回状态发生变化的邀约数量。
+     */
+    public int syncCalendarStatuses() {
+        if (!calendarProvider.available()) {
+            return 0;
+        }
+        List<Invitation> invitations = invitationMapper.selectList(new LambdaQueryWrapper<Invitation>()
+                .eq(Invitation::getDelFlag, "0")
+                .isNotNull(Invitation::getCalendarEventId)
+                .in(Invitation::getStatus, List.of(InvitationStatus.SENT.name(),
+                        InvitationStatus.REPLIED.name()))
+                .orderByDesc(Invitation::getSentTime)
+                .last("LIMIT 50"));
+        int changed = 0;
+        for (Invitation invitation : invitations) {
+            try {
+                CalendarProvider.CalendarEventState state =
+                        calendarProvider.fetch(invitation.getCalendarEventId());
+                if (state == null || !StringUtils.hasText(state.status())) {
+                    continue;
+                }
+                if (!java.util.Objects.equals(state.status(), invitation.getCalendarStatus())) {
+                    invitation.setCalendarStatus(state.status());
+                    invitation.setCalendarSyncTime(LocalDateTime.now());
+                    invitationMapper.updateById(invitation);
+                    changed++;
+                    auditService.record("INVITATION", "CALENDAR_PULL", "INVITATION",
+                            String.valueOf(invitation.getId()), "SUCCESS",
+                            Map.of("calendarStatus", state.status(),
+                                    "attendeeStatus", state.attendeeStatus() == null
+                                            ? "" : state.attendeeStatus()), null);
+                }
+            } catch (Exception e) {
+                log.warn("邀约日历状态同步失败 id={}: {}", invitation.getId(), e.getMessage());
+            }
+        }
+        return changed;
+    }
+
     private String buildIcs(String subject, String body, LocalDateTime interviewTime, String location,
                             String toEmail, Long invitationId) {
         if (interviewTime == null) {
@@ -638,7 +818,9 @@ public class InvitationService {
                 invitation.getLocation(), invitation.getInterviewer(), invitation.getStatus(),
                 invitation.getApprovalComment(), invitation.getSentTime(), invitation.getRetryCount(),
                 invitation.getLastError(), invitation.getCreateTime(), invitation.getIcsContent(),
-                invitation.getConfirmToken(), invitation.getResponseStatus());
+                invitation.getConfirmToken(), invitation.getResponseStatus(),
+                invitation.getCalendarProvider(), invitation.getCalendarStatus(),
+                invitation.getCalendarSyncTime());
     }
 
     private String truncate(String message) {

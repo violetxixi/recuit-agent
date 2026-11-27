@@ -1,7 +1,7 @@
 package com.recruit.infra.ocr;
 
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
@@ -9,14 +9,13 @@ import org.springframework.stereotype.Component;
  */
 @Slf4j
 @Component
+@ConditionalOnProperty(name = "recruit.ocr.provider", havingValue = "noop", matchIfMissing = true)
 public class NoopOcrProvider implements OcrProvider {
-
-    @Value("${recruit.ocr.enabled:false}")
-    private boolean enabled;
 
     @Override
     public boolean available() {
-        return enabled;
+        // noop 实现不具备识别能力；启用 OCR 请设置 recruit.ocr.provider=http
+        return false;
     }
 
     @Override

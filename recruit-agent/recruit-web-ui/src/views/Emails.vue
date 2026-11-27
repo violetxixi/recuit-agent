@@ -9,6 +9,9 @@
       <el-select v-model="query.classifyStatus" placeholder="分类状态" clearable style="width: 150px" @change="search">
         <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
+      <el-select v-model="query.accountId" placeholder="邮箱账户" clearable style="width: 210px" @change="search">
+        <el-option v-for="acc in accounts" :key="acc.id" :label="acc.accountEmail" :value="acc.id" />
+      </el-select>
       <el-input v-model="query.fromAddr" placeholder="发件人" clearable style="width: 160px" @keyup.enter="search" />
       <el-date-picker
         v-model="dateRange"
@@ -27,7 +30,8 @@
       <el-button type="primary" @click="search">查询</el-button>
       <el-button @click="reset">重置</el-button>
     </div>
-    <el-table :data="rows" v-loading="loading" border>
+    <el-table :data="rows" v-loading="loading" border @selection-change="onSelectionChange">
+      <el-table-column type="selection" width="46" />
       <el-table-column prop="subject" label="主题" min-width="240" show-overflow-tooltip />
       <el-table-column prop="fromAddr" label="发件人" min-width="180" show-overflow-tooltip />
       <el-table-column prop="receivedTime" label="收件时间" width="165" />
@@ -51,6 +55,12 @@
         </template>
       </el-table-column>
     </el-table>
+    <div v-if="selectedIds.length" class="batch-bar">
+      <span class="muted">已选 {{ selectedIds.length }} 封</span>
+      <el-button size="small" @click="openBatchClassify">批量改判</el-button>
+      <el-button size="small" @click="openBatchTag">批量打标签</el-button>
+      <el-button size="small" type="warning" @click="batchArchive">批量归档</el-button>
+    </div>
     <div class="pagination">
       <el-pagination
         v-model:current-page="query.pageNum"
@@ -123,13 +133,51 @@
         <el-button type="primary" @click="submitClassify">确定</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="batchClassifyVisible" title="批量改判" width="420px">
+      <el-form label-width="90px">
+        <el-form-item label="目标分类">
+          <el-select v-model="batchClassifyForm.classifyStatus" style="width: 100%">
+            <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="岗位 ID">
+          <el-input-number v-model="batchClassifyForm.jobId" :min="1" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="原因">
+          <el-input v-model="batchClassifyForm.reason" type="textarea" :rows="2" placeholder="可选" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchClassifyVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchLoading" @click="submitBatchClassify">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="batchTagVisible" title="批量打标签" width="420px">
+      <el-form label-width="90px">
+        <el-form-item label="操作">
+          <el-radio-group v-model="batchTagForm.mode">
+            <el-radio label="TAG_ADD">添加标签</el-radio>
+            <el-radio label="TAG_REMOVE">移除标签</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="标签">
+          <el-input v-model="batchTagForm.tags" placeholder="多个标签用逗号分隔" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchTagVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchLoading" @click="submitBatchTag">确定</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { mailApi } from '../api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { mailApi, accountApi } from '../api'
 
 const statusOptions = [
   { label: '待分类', value: 'NEW' },
@@ -143,15 +191,22 @@ const statusOptions = [
 ]
 
 const rows = ref([])
+const accounts = ref([])
 const total = ref(0)
 const loading = ref(false)
 const drawerVisible = ref(false)
 const detail = ref(null)
 const classifyVisible = ref(false)
 const classifyForm = reactive({ id: null, classifyStatus: 'RESUME', jobId: null, reason: '' })
-const query = reactive({ keyword: '', classifyStatus: '', fromAddr: '', tag: '', hasAttachment: '', pageNum: 1, pageSize: 10 })
+const query = reactive({ keyword: '', classifyStatus: '', accountId: '', fromAddr: '', tag: '', hasAttachment: '', pageNum: 1, pageSize: 10 })
 const dateRange = ref([])
 const tagInput = ref('')
+const selectedIds = ref([])
+const batchLoading = ref(false)
+const batchClassifyVisible = ref(false)
+const batchClassifyForm = reactive({ classifyStatus: 'RESUME', jobId: null, reason: '' })
+const batchTagVisible = ref(false)
+const batchTagForm = reactive({ mode: 'TAG_ADD', tags: '' })
 
 async function load() {
   loading.value = true
@@ -169,6 +224,10 @@ async function load() {
   }
 }
 
+async function loadAccounts() {
+  accounts.value = await accountApi.list()
+}
+
 function search() {
   query.pageNum = 1
   load()
@@ -177,6 +236,7 @@ function search() {
 function reset() {
   query.keyword = ''
   query.classifyStatus = ''
+  query.accountId = ''
   query.fromAddr = ''
   query.tag = ''
   query.hasAttachment = ''
@@ -249,12 +309,90 @@ function statusTag(status) {
   return ''
 }
 
-onMounted(load)
+function onSelectionChange(selection) {
+  selectedIds.value = selection.map((item) => item.id)
+}
+
+function openBatchClassify() {
+  batchClassifyForm.classifyStatus = 'RESUME'
+  batchClassifyForm.jobId = null
+  batchClassifyForm.reason = ''
+  batchClassifyVisible.value = true
+}
+
+async function submitBatchClassify() {
+  batchLoading.value = true
+  try {
+    const result = await mailApi.batch({
+      ids: selectedIds.value,
+      action: 'RECLASSIFY',
+      classifyStatus: batchClassifyForm.classifyStatus,
+      jobId: batchClassifyForm.jobId,
+      reason: batchClassifyForm.reason
+    })
+    ElMessage.success(`批量改判完成：成功 ${result.success}，失败 ${result.failed}`)
+    batchClassifyVisible.value = false
+    load()
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+function openBatchTag() {
+  batchTagForm.mode = 'TAG_ADD'
+  batchTagForm.tags = ''
+  batchTagVisible.value = true
+}
+
+async function submitBatchTag() {
+  const tags = batchTagForm.tags.split(/[,，]/).map((item) => item.trim()).filter(Boolean)
+  if (!tags.length) {
+    ElMessage.warning('请填写标签')
+    return
+  }
+  batchLoading.value = true
+  try {
+    const result = await mailApi.batch({
+      ids: selectedIds.value,
+      action: batchTagForm.mode,
+      tags
+    })
+    ElMessage.success(`批量标签完成：成功 ${result.success}，失败 ${result.failed}`)
+    batchTagVisible.value = false
+    load()
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+async function batchArchive() {
+  try {
+    await ElMessageBox.confirm(`确认归档选中的 ${selectedIds.value.length} 封邮件？`, '批量归档', {
+      type: 'warning'
+    })
+  } catch (e) {
+    return
+  }
+  const result = await mailApi.batch({ ids: selectedIds.value, action: 'ARCHIVE' })
+  ElMessage.success(`批量归档完成：成功 ${result.success}，失败 ${result.failed}`)
+  load()
+}
+
+onMounted(() => {
+  loadAccounts()
+  load()
+})
 </script>
 
 <style scoped>
 .tag-item {
   margin-right: 4px;
+}
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
 }
 .tag-editor {
   display: flex;

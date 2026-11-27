@@ -199,6 +199,14 @@ public class MailGateway {
                 : LocalDateTime.ofInstant(message.getSentDate().toInstant(), ZoneId.systemDefault()));
         mail.setReceivedTime(message.getReceivedDate() == null ? LocalDateTime.now()
                 : LocalDateTime.ofInstant(message.getReceivedDate().toInstant(), ZoneId.systemDefault()));
+        String[] inReplyTo = message.getHeader("In-Reply-To");
+        if (inReplyTo != null && inReplyTo.length > 0) {
+            mail.setInReplyTo(inReplyTo[0]);
+        }
+        String[] references = message.getHeader("References");
+        if (references != null && references.length > 0) {
+            mail.setReferences(String.join(" ", references));
+        }
         StringBuilder text = new StringBuilder();
         List<FetchedAttachment> attachments = new ArrayList<>();
         extract(message, text, attachments);
@@ -262,6 +270,10 @@ public class MailGateway {
         private LocalDateTime sentTime;
         private LocalDateTime receivedTime;
         private String bodyText;
+        /** 原始邮件 In-Reply-To 头，用于识别候选人对邀约的回复 */
+        private String inReplyTo;
+        /** 原始邮件 References 头 */
+        private String references;
         private List<FetchedAttachment> attachments = new ArrayList<>();
 
         public boolean hasAttachment() {

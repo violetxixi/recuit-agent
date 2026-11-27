@@ -25,4 +25,5 @@ public class JdSetting {
     private Long defaultTemplateId;
     private String enabled;
     private Integer version;
+    private String delFlag;
 }

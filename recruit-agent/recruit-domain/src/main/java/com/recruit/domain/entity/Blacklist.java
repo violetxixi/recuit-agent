@@ -19,5 +19,6 @@ public class Blacklist {
     private String reason;
     private String status;
     private Long releaseBy;
+    private java.time.LocalDateTime releaseTime;
     private String releaseReason;
 }

@@ -28,8 +28,29 @@ public class UserAuthService {
             }
             Set<String> roles = userMapper.selectRoleCodes(id);
             Set<String> perms = userMapper.selectPermCodes(id);
-            return new LoginUser(id, user.getUsername(), user.getNickname(), user.getDeptId(), roles, perms);
+            String dataScope = resolveDataScope(userMapper.selectDataScopes(id));
+            return new LoginUser(id, user.getUsername(), user.getNickname(), user.getDeptId(),
+                    dataScope, roles, perms);
         });
+    }
+
+    /**
+     * 多角色取最宽数据范围：ALL > DEPT_AND_CHILD > DEPT > SELF。
+     */
+    private String resolveDataScope(Set<String> scopes) {
+        if (scopes == null || scopes.isEmpty()) {
+            return "SELF";
+        }
+        if (scopes.contains("ALL")) {
+            return "ALL";
+        }
+        if (scopes.contains("DEPT_AND_CHILD")) {
+            return "DEPT_AND_CHILD";
+        }
+        if (scopes.contains("DEPT")) {
+            return "DEPT";
+        }
+        return "SELF";
     }
 
     public void evict(Long userId) {

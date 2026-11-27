@@ -17,9 +17,15 @@ public class McpTool {
     private Long id;
     private Long tenantId;
     private Long serverId;
+    /** 资产类型：TOOL / RESOURCE / PROMPT */
+    private String assetType;
     private String toolName;
     private String namespacedCode;
     private String description;
+    /** MCP 资源 URI（assetType=RESOURCE 时使用） */
+    private String resourceUri;
+    /** MCP 提示词名称（assetType=PROMPT 时使用） */
+    private String promptName;
     private String paramSchema;
     private String resultSchema;
     private String schemaHash;

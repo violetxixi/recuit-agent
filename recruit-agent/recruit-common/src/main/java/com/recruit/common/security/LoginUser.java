@@ -22,6 +22,8 @@ public class LoginUser implements UserDetails {
     private String username;
     private String nickname;
     private Long deptId;
+    /** 数据范围：SELF / DEPT / DEPT_AND_CHILD / ALL */
+    private String dataScope;
     private Set<String> roles;
     private Set<String> permissions;
 
