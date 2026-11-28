@@ -19,6 +19,7 @@ const menus = computed(() => [
   { path: '/jobs',       label: '岗位管理', icon: 'Tickets' },
   { path: '/resumes',    label: '简历管理', icon: 'Document' },
   { path: '/matching',   label: '简历匹配', icon: 'Connection' },
+  { path: '/interviews', label: '面试邀约', icon: 'Calendar' },
   { path: '/llm/models', label: '模型管理', icon: 'Cpu' },
   { path: '/emails',     label: '邮箱绑定', icon: 'Message' },
   { path: '/mail-sync',  label: '邮件同步', icon: 'Download' },

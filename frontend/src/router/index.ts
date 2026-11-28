@@ -24,6 +24,7 @@ const router = createRouter({
         { path: 'jobs',       name: 'Jobs',      component: () => import('@/views/Jobs.vue') },
         { path: 'resumes',    name: 'Resumes',   component: () => import('@/views/Resumes.vue') },
         { path: 'matching',   name: 'Matching',  component: () => import('@/views/Matching.vue') },
+        { path: 'interviews', name: 'Interviews', component: () => import('@/views/Interviews.vue') },
         { path: 'emails',     name: 'EmailBinding', component: () => import('@/views/EmailBinding.vue') },
         { path: 'mail-sync',  name: 'MailSync',  component: () => import('@/views/MailSync.vue') },
         { path: 'mail-classify', name: 'MailClassify', component: () => import('@/views/MailClassify.vue') },

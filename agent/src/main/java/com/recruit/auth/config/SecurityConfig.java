@@ -58,6 +58,8 @@ public class SecurityConfig {
             .authorizeHttpRequests(req -> req
                     .requestMatchers("/auth/**").permitAll()
                     .requestMatchers("/health").permitAll()
+                    // 候选人邮件里的确认/拒绝链接：仅凭一次性 token 鉴权，必须匿名可访问
+                    .requestMatchers("/interviews/confirm", "/interviews/reject").permitAll()
                     .anyRequest().authenticated())
             // === 异常处理（和 JwtAuthFilter 风格统一：JSON body + 正确 HTTP 状态码）===
             .exceptionHandling(ex -> ex

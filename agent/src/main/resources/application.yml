@@ -138,3 +138,25 @@ jwt:
   refresh-rotate: true
   # 启动时播种 root 用户的默认密码，仅在数据库里还没有 root 时生效
   root-password: "admin123"
+
+# ---------- AI 面试邀约 ----------
+interview:
+  # 系统默认是否开启自动邀约（用户可在「面试邀约」页面单独覆盖）
+  auto-invite-enabled: true
+  # 系统默认触发分数线：Agent 综合评分 ≥ 该值才自动发起邀约
+  score-threshold: 85
+  # 邮件确认链接有效期（小时），默认 7 天
+  confirm-token-ttl-hours: 168
+  # 面试开始前多少分钟正式创建会议并发送提醒
+  meeting-advance-minutes: 10
+  # 会议创建/提醒失败的最大重试次数（含首次执行）
+  max-retry: 3
+  # 每次重试的退避间隔（分钟），第 1 次失败等 1 分钟，第 2 次失败等 5 分钟
+  retry-backoff-minutes:
+    - 1
+    - 5
+    - 15
+  # Jitsi Meet 公共实例地址（会议室由 provider 按 UUID 生成）
+  jitsi-base-url: "https://meet.jit.si"
+  # 邮件中确认/拒绝链接的站点前缀（必须包含 context-path）
+  public-base-url: "http://localhost:8080/recruit"

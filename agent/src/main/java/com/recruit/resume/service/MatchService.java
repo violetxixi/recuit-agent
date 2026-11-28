@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.recruit.auth.CurrentUserHolder;
 import com.recruit.common.BusinessException;
 import com.recruit.conversation.dto.PageResult;
+import com.recruit.interview.service.InterviewInvitationService;
 import com.recruit.resume.dto.MatchResultVO;
 import com.recruit.resume.dto.MatchRunRequest;
 import com.recruit.resume.dto.MatchWeightRequest;
@@ -85,15 +86,19 @@ public class MatchService {
     private final ResumeMapper resumeMapper;
     private final MatchResultMapper resultMapper;
     private final MatchWeightMapper weightMapper;
+    /** 面试邀约服务：匹配完成后自动触发邀约（失败不影响匹配主流程） */
+    private final InterviewInvitationService interviewInvitationService;
 
     public MatchService(JobDescriptionMapper jobMapper,
                         ResumeMapper resumeMapper,
                         MatchResultMapper resultMapper,
-                        MatchWeightMapper weightMapper) {
+                        MatchWeightMapper weightMapper,
+                        InterviewInvitationService interviewInvitationService) {
         this.jobMapper = jobMapper;
         this.resumeMapper = resumeMapper;
         this.resultMapper = resultMapper;
         this.weightMapper = weightMapper;
+        this.interviewInvitationService = interviewInvitationService;
     }
 
     // ==================== 权重配置 ====================
@@ -183,6 +188,12 @@ public class MatchService {
         for (Resume resume : resumes) {
             MatchResult scored = score(resume, jd, weights);
             MatchResult saved = upsert(userId, resume.getId(), jd.getId(), scored);
+            // 自动面试邀约：综合评分达到用户阈值（默认 85）时触发；邀约异常绝不影响匹配主流程
+            try {
+                interviewInvitationService.tryAutoInvite(userId, saved, resume, jd);
+            } catch (Exception e) {
+                log.warn("自动面试邀约触发失败 matchId={}, error={}", saved.getId(), e.getMessage());
+            }
             MatchResultVO vo = MatchResultVO.from(saved);
             vo.setResumeName(displayResumeName(resume));
             vo.setJdTitle(jd.getTitle());

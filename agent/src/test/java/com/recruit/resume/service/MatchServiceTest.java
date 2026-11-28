@@ -3,6 +3,7 @@ package com.recruit.resume.service;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.recruit.auth.CurrentUserHolder;
 import com.recruit.common.BusinessException;
+import com.recruit.interview.service.InterviewInvitationService;
 import com.recruit.resume.dto.MatchResultVO;
 import com.recruit.resume.dto.MatchRunRequest;
 import com.recruit.resume.dto.MatchWeightRequest;
@@ -47,6 +48,7 @@ class MatchServiceTest {
     @Mock private ResumeMapper resumeMapper;
     @Mock private MatchResultMapper resultMapper;
     @Mock private MatchWeightMapper weightMapper;
+    @Mock private InterviewInvitationService interviewInvitationService;
 
     @InjectMocks private MatchService service;
 
