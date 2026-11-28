@@ -1,0 +1,140 @@
+server:
+  port: 8080
+  servlet:
+    # 统一上下文前缀，健康检查最终路径为 /recruit/health
+    context-path: /recruit
+
+spring:
+  application:
+    name: recruit-agent
+
+  # ---------- MySQL ----------
+  # 本地库未启动也不影响应用启动：Hikari 关闭启动期连接校验（initialization-fail-timeout: -1），
+  # 首次真正访问数据库时才会报错。
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: "jdbc:mysql://localhost:3307/recruit?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
+    username: root
+    password: root
+    hikari:
+      initialization-fail-timeout: -1
+
+  # ---------- Flyway 数据库版本化迁移 ----------
+  # 启动时自动执行 classpath:db/migration 下的 V*.sql 文件；执行历史记录在 flyway_schema_history
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # baseline-on-migrate=true + baseline-version=0：数据库非空时，把"当前状态"当作 baseline v0，
+    # 然后只执行 version > 0 的 migration。空库时直接执行全部 V*.sql（跳过 baseline）。
+    baseline-on-migrate: true
+    baseline-version: 0
+    baseline-description: "<< Flyway Baseline >>"
+    out-of-order: false
+    validate-on-migrate: true
+    # 开发环境允许 clean（生产环境务必关闭或不加此属性）
+    clean-disabled: false
+
+  # ---------- Redis ----------
+  # Lettuce 为懒连接，本地 Redis 未启动不会阻断应用启动。
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 3000ms
+
+  # ---------- 文件上传（简历 / JD 附件） ----------
+  # 单个文件上限 20MB，单次请求（批量上传）上限 60MB；超限由 GlobalExceptionHandler 转成 400 提示
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 60MB
+
+  # ---------- 邮件服务器（SMTP 发送验证码） ----------
+  # 未配置 host（默认空串）时应用仍可正常启动，此时邮箱绑定走"开发模式"：
+  # 验证码写入日志并在接口响应里返回 devCode（仅用于本地自测），不会真正发信。
+  mail:
+    host: ${MAIL_HOST:smtp.qq.com}
+    port: ${MAIL_PORT:465}
+    username: ${MAIL_USERNAME:2946028167@qq.com}
+    password: ${MAIL_PASSWORD:amdjeqaazvabdddi}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: true
+          # 465 端口通常要求 SSL；若使用 587（STARTTLS）请改为 starttls.enable=true 并关闭 ssl
+          ssl:
+            enable: true
+          connectiontimeout: 10000
+          timeout: 15000
+          writetimeout: 15000
+
+# ---------- 简历 / JD 文件存储 ----------
+recruit:
+  # 上传文件根目录（相对工作目录）；简历按 uploads/resume/{userId}/ 分目录存放，数据库只存相对路径
+  upload-dir: ./uploads
+
+# MyBatis-Plus 基础配置（当前无 Mapper，仅占位）
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+
+logging:
+  level:
+    com.recruit: debug
+    # LangChain4j 请求/响应日志（配合 ChatModelFactory 的 logRequests/logResponses），
+    # 排查模型连通性问题时可直接看到实际请求 URL、请求体与模型返回内容
+    dev.langchain4j: debug
+  file:
+    name: logs/recruit-app.log
+
+# ---------- 邮箱绑定 ----------
+email:
+  # 验证码有效期（秒）
+  code-ttl-seconds: 300
+  # 同一用户两次发送验证码的最小间隔（秒）
+  resend-interval-seconds: 60
+  # 发件人显示名
+  from-name: "招聘智能体"
+  # 发件人地址；为空时回退使用 spring.mail.username
+  from-address: ""
+
+# ---------- LLM 模型管理 ----------
+llm:
+  # api_key 落库 AES 加密所用密钥（取前 16 字节），生产环境请务必修改
+  # 注意：系统不再内置任何预设模型，共享模型由 ROOT 在「模型管理」中录入，私有模型由各用户自行录入
+  encrypt-key: "recruit-agent-secret-key-2026"
+
+# ---------- 邮件自动分类（简历识别） ----------
+mail:
+  classify:
+    # 自动分类总开关：关闭后同步完成不再触发分类
+    enabled: true
+    # 置信度阈值：低于该值视为"无法明确判定"，转人工审核（不做强制分类）
+    confidence-threshold: 0.75
+    # 规则预筛：分数达到 high 直接判定为简历；不高于 low 直接判定为非简历
+    rule-high-confidence: 0.85
+    rule-low-confidence: 0.15
+    # 单封邮件 LLM 判定超时（毫秒），超时转人工审核
+    # 默认 15s：本地 7B 模型生成判定 JSON 通常需要数秒，2s 会大量超时导致自动通过率偏低；
+    # 4 线程 × 15s 仍可支撑约 16 封/分钟，满足 ≥10 封/分钟的并发要求
+    llm-timeout-ms: 15000
+    # 送模型的正文最大字符数
+    max-body-chars: 4000
+    # 分类线程池：并发处理同步完成后的邮件（4 线程可满足 ≥10 封/分钟）
+    thread-pool-size: 4
+    # 队列容量：满了直接降级转人工审核，绝不阻塞同步主流程
+    queue-capacity: 500
+
+# ---------- JWT 双 token 认证 ----------
+jwt:
+  # HS256 签名密钥（至少 32 字节）；生产环境务必通过环境变量覆盖
+  secret: "recruit-agent-jwt-secret-key-must-be-at-least-32-bytes-long-2026"
+  # Access Token 有效期（秒）：30 分钟
+  access-ttl: 1800
+  # Refresh Token 有效期（秒）：7 天
+  refresh-ttl: 604800
+  # Refresh Token 轮换：每次用 refresh 刷新 access 时是否签发新的 refresh
+  refresh-rotate: true
+  # 启动时播种 root 用户的默认密码，仅在数据库里还没有 root 时生效
+  root-password: "admin123"

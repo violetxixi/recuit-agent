@@ -1,0 +1,51 @@
+# 本地依赖编排：MySQL 8 + Redis 7
+# 启动：docker compose up -d
+# 停止：docker compose down
+# 查看：docker compose ps
+#
+# 端口映射：
+#   MySQL  宿主机 3307 -> 容器 3306（避开本地可能已占用的 3306）
+#   Redis  宿主机 6379 -> 容器 6379
+# 账号密码与 application.yml 保持一致：MySQL root/root，Redis 无密码。
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: recruit-mysql
+    restart: unless-stopped
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: recruit
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: recruit-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mysql-data:
+  redis-data:
