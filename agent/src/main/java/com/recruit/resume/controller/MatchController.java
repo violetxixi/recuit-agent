@@ -6,6 +6,9 @@ import com.recruit.resume.dto.MatchResultVO;
 import com.recruit.resume.dto.MatchRunRequest;
 import com.recruit.resume.dto.MatchWeightRequest;
 import com.recruit.resume.service.MatchService;
+import com.recruit.task.dto.AsyncTaskType;
+import com.recruit.task.dto.AsyncTaskVO;
+import com.recruit.task.service.AsyncTaskService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,9 +32,11 @@ import java.util.List;
 public class MatchController {
 
     private final MatchService service;
+    private final AsyncTaskService taskService;
 
-    public MatchController(MatchService service) {
+    public MatchController(MatchService service, AsyncTaskService taskService) {
         this.service = service;
+        this.taskService = taskService;
     }
 
     /** 查询当前用户权重配置（未配置返回默认 15/20/35/15/15） */
@@ -50,6 +55,16 @@ public class MatchController {
     @PostMapping("/run")
     public Result<List<MatchResultVO>> run(@RequestBody MatchRunRequest request) {
         return Result.success(service.run(request));
+    }
+
+    /**
+     * 执行匹配（异步）：立即返回 taskId，用 GET /tasks/{id} 查询进度与结果。
+     * 批量匹配可能耗时较长，推荐使用本接口避免请求超时。
+     */
+    @PostMapping("/run-task")
+    public Result<AsyncTaskVO> runTask(@RequestBody MatchRunRequest request) {
+        return Result.success(taskService.submit(AsyncTaskType.MATCH_RUN, request.getJdId(), "简历-岗位匹配",
+                () -> service.run(request)));
     }
 
     /** 分页查询匹配结果（可按 JD 过滤，按总分倒序） */

@@ -41,6 +41,12 @@ public interface LlmModelService {
     /** 用当前用户激活的模型发一条消息，返回会话 id + 回复文本（对话内容落库） */
     LlmChatResponse chat(LlmChatRequest request);
 
+    /**
+     * 流式对话：逐 token 回调 sink，最终由 sink.done/error 结束。
+     * 持久化、占位消息、客户端取消等语义与 {@link #chat} 一致。
+     */
+    void chatStream(LlmChatRequest request, com.recruit.llm.stream.ChatStreamSink sink);
+
     /** 获取当前用户激活的模型（无个人激活时回退系统默认共享模型） */
     LlmModelConfig getCurrent();
 
@@ -51,4 +57,11 @@ public interface LlmModelService {
      * 不能依赖 {@code CurrentUserHolder}。无可用模型时抛业务异常，由调用方降级处理。
      */
     LlmModelConfig resolveActiveModelForUser(Long userId);
+
+    /**
+     * 按模型标识（model_id）解析当前用户可见且启用的模型；找不到或不可见时返回 null。
+     * <p>
+     * 供需要指定专用模型的异步任务使用（如邮件自动分类），不影响用户全局激活模型。
+     */
+    LlmModelConfig resolveVisibleModelForUser(Long userId, String modelId);
 }

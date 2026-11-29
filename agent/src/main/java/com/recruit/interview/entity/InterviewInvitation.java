@@ -43,6 +43,11 @@ public class InterviewInvitation {
     /** 会议创建/提醒发送失败且重试耗尽 */
     public static final String STATUS_FAILED = "FAILED";
 
+    /** 线上面试（视频会议） */
+    public static final String MODE_ONLINE = "ONLINE";
+    /** 线下面试（现场） */
+    public static final String MODE_ONSITE = "ONSITE";
+
     @TableId(type = IdType.AUTO)
     private Long id;
 
@@ -73,6 +78,18 @@ public class InterviewInvitation {
 
     /** 面试官邮箱（招聘方默认绑定邮箱，用于会议提醒） */
     private String interviewerEmail;
+
+    /** 面试方式：ONLINE 视频 / ONSITE 现场 */
+    private String interviewMode;
+
+    /** 现场面试地点（ONLINE 时为空） */
+    private String location;
+
+    /** 给候选人的补充说明（面试须知、联系人等） */
+    private String note;
+
+    /** 候选人确认截止时间（为空时按 create_time + TTL 计算） */
+    private LocalDateTime expireAt;
 
     /** Agent 综合评分 */
     private BigDecimal score;
@@ -152,6 +169,18 @@ public class InterviewInvitation {
 
     public String getInterviewerEmail() { return interviewerEmail; }
     public void setInterviewerEmail(String interviewerEmail) { this.interviewerEmail = interviewerEmail; }
+
+    public String getInterviewMode() { return interviewMode; }
+    public void setInterviewMode(String interviewMode) { this.interviewMode = interviewMode; }
+
+    public String getLocation() { return location; }
+    public void setLocation(String location) { this.location = location; }
+
+    public String getNote() { return note; }
+    public void setNote(String note) { this.note = note; }
+
+    public LocalDateTime getExpireAt() { return expireAt; }
+    public void setExpireAt(LocalDateTime expireAt) { this.expireAt = expireAt; }
 
     public BigDecimal getScore() { return score; }
     public void setScore(BigDecimal score) { this.score = score; }

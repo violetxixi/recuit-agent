@@ -18,8 +18,10 @@ import com.recruit.llm.enums.ModelScope;
 import com.recruit.llm.mapper.LlmModelConfigMapper;
 import com.recruit.llm.mapper.UserActiveModelMapper;
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -56,13 +58,20 @@ public class LlmModelServiceImpl implements LlmModelService {
     private final LlmClient client;
     private final ChatModelFactory modelFactory;
     private final SysCategoryMapper categoryMapper;
-    /** Agent 对话编排：把 @Tool 工具接入模型调用（工具调用循环） */
+    /**
+     * Agent 对话编排：把 @Tool 工具接入模型调用（工具调用循环）。
+     * <p>
+     * 这里必须 {@code @Lazy}：MailClassifyService / ResumeService 依赖 LlmModelService，
+     * 而 AgentChatService 又持有它们的工具 Bean，直接注入会形成
+     * LlmModelServiceImpl → AgentChatService → 工具 → Service → LlmModelService 的构造器循环依赖
+     * （Spring Boot 3 默认禁止循环引用）。延迟到首次对话时再解析，启动即不再成环。
+     */
     private final AgentChatService agentChatService;
 
     public LlmModelServiceImpl(LlmModelConfigMapper mapper, UserActiveModelMapper userActiveMapper,
                                AesEncryptor encryptor, LlmClient client,
                                ChatModelFactory modelFactory, SysCategoryMapper categoryMapper,
-                               AgentChatService agentChatService) {
+                               @Lazy AgentChatService agentChatService) {
         this.mapper = mapper;
         this.userActiveMapper = userActiveMapper;
         this.encryptor = encryptor;
@@ -255,6 +264,19 @@ public class LlmModelServiceImpl implements LlmModelService {
     }
 
     @Override
+    public void chatStream(LlmChatRequest request, com.recruit.llm.stream.ChatStreamSink sink) {
+        Long me = currentUserId();
+        LlmModelConfig current = resolveActiveModel(me);
+        String plainKey = encryptor.decrypt(current.getApiKey());
+        if (plainKey.isEmpty()) {
+            throw new BusinessException("当前激活模型未配置 API 密钥，请先在模型管理中填写");
+        }
+        StreamingChatModel model = modelFactory.buildStreaming(current);
+        log.info("流式调用模型 userId={}, modelId={}, sessionId={}", me, current.getModelId(), request.getSessionId());
+        agentChatService.chatStream(model, request.getPrompt(), request.getSessionId(), sink);
+    }
+
+    @Override
     public LlmModelConfig getCurrent() {
         return resolveActiveModel(currentUserId());
     }
@@ -266,6 +288,24 @@ public class LlmModelServiceImpl implements LlmModelService {
         }
         // 异步线程没有 SecurityContext，必须显式传入 userId，不能走 CurrentUserHolder
         return resolveActiveModel(userId);
+    }
+
+    @Override
+    public LlmModelConfig resolveVisibleModelForUser(Long userId, String modelId) {
+        if (userId == null || modelId == null || modelId.isBlank()) {
+            return null;
+        }
+        QueryWrapper<LlmModelConfig> wrapper = new QueryWrapper<>();
+        wrapper.eq("model_id", modelId.trim())
+                .eq("status", STATUS_ENABLED)
+                .orderByDesc("is_active")
+                .last("limit 1");
+        LlmModelConfig model = mapper.selectOne(wrapper);
+        // 私有模型仅创建者可见，避免配置了别人的私有模型导致越权使用
+        if (model == null || !visibleTo(model, userId)) {
+            return null;
+        }
+        return model;
     }
 
     // ==================== 私有辅助 ====================

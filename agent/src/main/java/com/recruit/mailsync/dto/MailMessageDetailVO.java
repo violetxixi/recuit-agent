@@ -1,6 +1,7 @@
 package com.recruit.mailsync.dto;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 邮件详情：在列表项基础上增加收件人与解密后的正文。
@@ -17,6 +18,8 @@ public class MailMessageDetailVO {
     private LocalDateTime receivedAt;
     /** 解密后的正文（AES/GCM 出库解密） */
     private String body;
+    /** 附件文件名列表（由 attachment_names 逗号分隔拆分） */
+    private List<String> attachments;
     private Integer hasAttachment;
     private Integer isRead;
     private Integer sizeBytes;
@@ -47,6 +50,9 @@ public class MailMessageDetailVO {
 
     public String getBody() { return body; }
     public void setBody(String body) { this.body = body; }
+
+    public List<String> getAttachments() { return attachments; }
+    public void setAttachments(List<String> attachments) { this.attachments = attachments; }
 
     public Integer getHasAttachment() { return hasAttachment; }
     public void setHasAttachment(Integer hasAttachment) { this.hasAttachment = hasAttachment; }

@@ -76,6 +76,34 @@ public class ResumeFileStorage {
         }
     }
 
+    /**
+     * 保存邮件附件字节（系统导入用）。
+     * <p>
+     * 与上传接口共用同一套目录/扩展名/路径安全规则，避免邮件导入产生越界路径。
+     */
+    public StoredFile store(Long userId, String originalName, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            throw new BusinessException("附件内容为空");
+        }
+        String original = originalName == null ? "unknown" : originalName;
+        original = Paths.get(original).getFileName().toString();
+        String ext = extensionOf(original);
+        if (!ALLOWED_EXTENSIONS.contains(ext)) {
+            throw new BusinessException("不支持的文件类型：" + ext + "（仅支持 pdf/doc/docx/jpg/jpeg/png）");
+        }
+        String storedName = UUID.randomUUID().toString().replace("-", "") + "." + ext;
+        Path userDir = baseDir.resolve("resume").resolve(String.valueOf(userId));
+        try {
+            Files.createDirectories(userDir);
+            Files.write(userDir.resolve(storedName), bytes);
+            String relative = "resume/" + userId + "/" + storedName;
+            return new StoredFile(original, ext, relative, bytes.length);
+        } catch (IOException e) {
+            log.error("保存邮件简历附件失败 userId={}, file={}", userId, original, e);
+            throw new BusinessException("附件保存失败，请稍后重试");
+        }
+    }
+
     /** 读取文件字节（重解析用） */
     public byte[] read(String relativePath) {
         try {

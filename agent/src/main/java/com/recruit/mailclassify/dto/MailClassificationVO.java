@@ -30,6 +30,14 @@ public class MailClassificationVO {
     private String modelId;
     private Integer costMs;
     private Integer syncedToResume;
+    /** 导入生成的简历 id；未导入为空 */
+    private Long resumeId;
+    /** 导入状态：NOT_IMPORTED / IMPORTED / SKIPPED / FAILED */
+    private String importStatus;
+    /** 导入跳过/失败原因 */
+    private String importError;
+    /** 最近一次导入尝试时间 */
+    private LocalDateTime importTime;
     private LocalDateTime reviewTime;
     private LocalDateTime createTime;
 
@@ -89,6 +97,18 @@ public class MailClassificationVO {
 
     public Integer getSyncedToResume() { return syncedToResume; }
     public void setSyncedToResume(Integer syncedToResume) { this.syncedToResume = syncedToResume; }
+
+    public Long getResumeId() { return resumeId; }
+    public void setResumeId(Long resumeId) { this.resumeId = resumeId; }
+
+    public String getImportStatus() { return importStatus; }
+    public void setImportStatus(String importStatus) { this.importStatus = importStatus; }
+
+    public String getImportError() { return importError; }
+    public void setImportError(String importError) { this.importError = importError; }
+
+    public LocalDateTime getImportTime() { return importTime; }
+    public void setImportTime(LocalDateTime importTime) { this.importTime = importTime; }
 
     public LocalDateTime getReviewTime() { return reviewTime; }
     public void setReviewTime(LocalDateTime reviewTime) { this.reviewTime = reviewTime; }

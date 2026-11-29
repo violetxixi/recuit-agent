@@ -61,7 +61,7 @@ class InterviewSchedulerTest {
     }
 
     @Test
-    void processDueTasks_createsMeetingAndSendsReminders() {
+    void processDueTasks_createsMeetingAndSendsReminders() throws Exception {
         InterviewReminderTask task = dueTask(0);
         InterviewInvitation invitation = confirmedInvitation();
 
@@ -132,7 +132,7 @@ class InterviewSchedulerTest {
     }
 
     @Test
-    void processDueTasks_cancelledInvitation_cancelsTask() {
+    void processDueTasks_cancelledInvitation_cancelsTask() throws Exception {
         InterviewReminderTask task = dueTask(0);
         InterviewInvitation invitation = confirmedInvitation();
         invitation.setStatus(InterviewInvitation.STATUS_CANCELLED);

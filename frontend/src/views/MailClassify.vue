@@ -9,7 +9,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  getClassificationDetail, getClassifyStats, listClassifications, reviewClassification,
+  backfillClassifications, getClassificationDetail, getClassifyStats, listClassifications, reviewClassification,
 } from '@/api/mailClassify'
 import type { ClassificationDetail, ClassificationRecord, ClassifyStats } from '@/api/mailClassify'
 
@@ -58,6 +58,26 @@ async function loadRecords() {
 
 async function refreshAll() {
   await Promise.all([loadStats(), loadRecords()])
+}
+
+/** 回溯补偿：补分类历史邮件 + 重试未导入的简历 */
+async function handleBackfill() {
+  try {
+    await ElMessageBox.confirm(
+      '将为尚未分类的历史邮件补做分类，并重试已判定为简历但未导入的记录。该操作在后台异步执行，是否继续？',
+      '回溯处理',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  const res = await backfillClassifications()
+  const data = res.data
+  ElMessage.success(
+    `已提交：补分类 ${data?.newlyClassified ?? 0} 封，重试导入 ${data?.importRetried ?? 0} 条`
+      + (data?.rejected ? `，队列繁忙 ${data.rejected} 封已转人工审核` : ''),
+  )
+  await refreshAll()
 }
 
 function handleStatusChange() {
@@ -139,6 +159,25 @@ function statusType(value?: string): 'success' | 'warning' | 'danger' | 'info' {
     case 'PENDING_REVIEW': return 'warning'
     case 'MANUAL_APPROVED': return 'success'
     case 'MANUAL_REJECTED': return 'info'
+    default: return 'info'
+  }
+}
+
+function importStatusText(value?: string) {
+  switch (value) {
+    case 'IMPORTED': return '已导入简历'
+    case 'SKIPPED': return '已跳过'
+    case 'FAILED': return '导入失败'
+    case 'NOT_IMPORTED': return '未导入'
+    default: return value || '未导入'
+  }
+}
+
+function importStatusType(value?: string): 'success' | 'warning' | 'danger' | 'info' {
+  switch (value) {
+    case 'IMPORTED': return 'success'
+    case 'FAILED': return 'danger'
+    case 'SKIPPED': return 'warning'
     default: return 'info'
   }
 }
@@ -233,6 +272,7 @@ onMounted(refreshAll)
             <el-option label="全部" value="" />
           </el-select>
           <el-button @click="refreshAll">刷新</el-button>
+          <el-button type="primary" plain @click="handleBackfill">回溯补分类/补导入</el-button>
         </div>
       </div>
     </template>
@@ -268,6 +308,13 @@ onMounted(refreshAll)
       <el-table-column label="状态" width="130" align="center">
         <template #default="{ row }">
           <el-tag size="small" :type="statusType(row.status)">{{ statusText(row.status) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="简历导入" width="120" align="center">
+        <template #default="{ row }">
+          <el-tag size="small" :type="importStatusType(row.importStatus)">
+            {{ importStatusText(row.importStatus) }}
+          </el-tag>
         </template>
       </el-table-column>
       <el-table-column label="分类时间" width="170">
@@ -330,8 +377,14 @@ onMounted(refreshAll)
           <el-descriptions-item label="分类耗时">
             {{ drawer.data.costMs != null ? drawer.data.costMs + ' ms' : '—' }}
           </el-descriptions-item>
-          <el-descriptions-item label="同步简历系统">
-            {{ drawer.data.syncedToResume === 1 ? '已同步' : '未同步' }}
+          <el-descriptions-item label="简历导入">
+            <el-tag size="small" :type="importStatusType(drawer.data.importStatus)">
+              {{ importStatusText(drawer.data.importStatus) }}
+            </el-tag>
+            <span v-if="drawer.data.resumeId" class="import-resume-id">（简历 id：{{ drawer.data.resumeId }}）</span>
+          </el-descriptions-item>
+          <el-descriptions-item v-if="drawer.data.importError" label="导入说明">
+            {{ drawer.data.importError }}
           </el-descriptions-item>
         </el-descriptions>
 

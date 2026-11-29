@@ -4,7 +4,7 @@
  * <p>
  * 布局：
  * - 左侧：当前账号绑定的邮箱列表 + 同步状态（本地邮件数 / 最近同步时间 / 失败原因）；
- * - 右侧：所选邮箱的本地邮件表格（关键词搜索 + 分页），支持查看详情与删除本地副本。
+ * - 右侧：所选邮箱的本地邮件卡片列表（关键词搜索 + 分页），支持查看详情与删除本地副本。
  * <p>
  * 同步策略：默认走定时增量（后端每 15 分钟一次），本页提供"增量同步 / 全量同步"手动触发；
  * 全量同步会清空该邮箱本地副本后从 UID 1 重扫，用于修复数据。
@@ -217,6 +217,12 @@ function fmt(value?: string | null) {
   return value.replace('T', ' ').slice(0, 19)
 }
 
+/** 头像占位文字：优先发件人姓名首字，其次邮箱首字母 */
+function avatarText(row: MailMessageItem) {
+  const name = (row.fromName || row.fromAddr || '?').trim()
+  return name.charAt(0).toUpperCase()
+}
+
 function statusTagType(status?: string): 'success' | 'warning' | 'danger' | 'info' {
   switch (status) {
     case 'SUCCESS': return 'success'
@@ -326,35 +332,53 @@ onUnmounted(stopPolling)
           title="正在从邮箱服务器拉取邮件，首次或全量同步可能需要较长时间；完成后列表会自动刷新"
           class="syncing-tip"
         />
-        <el-table v-loading="msgLoading" :data="messages" border @row-dblclick="openDetail">
-          <el-table-column label="状态" width="70" align="center">
-            <template #default="{ row }">
-              <el-tag v-if="row.isRead === 1" size="small" type="info">已读</el-tag>
-              <span v-else class="unread-dot" title="未读" />
-            </template>
-          </el-table-column>
-          <el-table-column label="主题" min-width="240" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.subject || '（无主题）' }}</template>
-          </el-table-column>
-          <el-table-column label="发件人" min-width="180" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.fromName || row.fromAddr || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="时间" width="170">
-            <template #default="{ row }">{{ fmt(row.sentAt || row.receivedAt) }}</template>
-          </el-table-column>
-          <el-table-column label="附件" width="70" align="center">
-            <template #default="{ row }">
-              <el-tag v-if="row.hasAttachment === 1" size="small">有</el-tag>
-              <span v-else>—</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="140" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" @click="openDetail(row)">查看</el-button>
-              <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
+        <!-- 邮件卡片列表：每封邮件独立成卡，点击卡片查看详情 -->
+        <div v-loading="msgLoading" class="mail-list">
+          <el-empty
+            v-if="!msgLoading && !messages.length"
+            description="暂无邮件"
+            :image-size="80"
+          />
+
+          <article
+            v-for="row in messages"
+            :key="row.id"
+            class="mail-card"
+            :class="{ unread: row.isRead !== 1 }"
+            @click="openDetail(row)"
+          >
+            <div class="mail-card-head">
+              <div class="sender">
+                <el-avatar :size="38" class="sender-avatar">{{ avatarText(row) }}</el-avatar>
+                <div class="sender-info">
+                  <span class="sender-name">{{ row.fromName || row.fromAddr || '未知发件人' }}</span>
+                  <span v-if="row.fromName && row.fromAddr" class="sender-addr">{{ row.fromAddr }}</span>
+                </div>
+              </div>
+              <time class="mail-time">{{ fmt(row.receivedAt || row.sentAt) }}</time>
+            </div>
+
+            <div class="mail-subject">
+              <span v-if="row.isRead !== 1" class="unread-dot" title="未读" />
+              <span class="subject-text">{{ row.subject || '（无主题）' }}</span>
+              <el-tag v-if="row.hasAttachment === 1" size="small" type="info" effect="plain" class="att-tag">
+                附件
+              </el-tag>
+            </div>
+
+            <p class="mail-snippet">{{ row.snippet || '（无摘要内容）' }}</p>
+
+            <div class="mail-card-footer">
+              <el-tag :type="row.isRead === 1 ? 'info' : 'primary'" size="small" effect="plain">
+                {{ row.isRead === 1 ? '已读' : '未读' }}
+              </el-tag>
+              <div class="card-actions" @click.stop>
+                <el-button link type="primary" @click="openDetail(row)">查看详情</el-button>
+                <el-button link type="danger" @click="handleDelete(row)">删除</el-button>
+              </div>
+            </div>
+          </article>
+        </div>
 
         <div class="pager">
           <el-pagination
@@ -473,6 +497,118 @@ onUnmounted(stopPolling)
   height: 8px;
   border-radius: 50%;
   background: #409eff;
+  flex: none;
+}
+
+/* ---------- 邮件卡片列表 ---------- */
+.mail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  min-height: 200px;
+  background: #f5f7fa;
+  border-radius: 8px;
+}
+.mail-card {
+  padding: 16px 20px;
+  background: #fff;
+  border: 1px solid #ebeef5;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  cursor: pointer;
+  transition: box-shadow 0.2s, transform 0.2s, border-color 0.2s;
+}
+.mail-card:hover {
+  border-color: #c6e2ff;
+  box-shadow: 0 6px 16px rgba(64, 158, 255, 0.12);
+  transform: translateY(-2px);
+}
+.mail-card.unread {
+  border-left: 3px solid #409eff;
+  background: #fbfdff;
+}
+.mail-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sender {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.sender-avatar {
+  flex: none;
+  background: #409eff;
+  color: #fff;
+  font-weight: 600;
+}
+.sender-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sender-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sender-addr {
+  font-size: 12px;
+  color: #909399;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mail-time {
+  flex: none;
+  font-size: 12px;
+  color: #909399;
+  white-space: nowrap;
+}
+.mail-subject {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #303133;
+}
+.subject-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.att-tag {
+  flex: none;
+}
+.mail-snippet {
+  margin: 0 0 12px;
+  color: #606266;
+  font-size: 13px;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mail-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px dashed #ebeef5;
+}
+.card-actions {
+  display: flex;
+  align-items: center;
 }
 .pager {
   display: flex;
@@ -503,5 +639,45 @@ onUnmounted(stopPolling)
   line-height: 1.6;
   max-height: 60vh;
   overflow: auto;
+}
+
+/* ---------- 响应式适配 ---------- */
+@media (max-width: 1100px) {
+  .toolbar {
+    flex-wrap: wrap;
+  }
+  .toolbar :deep(.el-input) {
+    width: 100% !important;
+  }
+}
+@media (max-width: 900px) {
+  /* 小屏时邮箱列表与邮件卡片上下堆叠，避免左右挤压导致卡片错乱 */
+  .mail-sync {
+    flex-direction: column;
+  }
+  .accounts-card {
+    width: 100%;
+  }
+  .mail-card {
+    padding: 14px;
+  }
+}
+@media (max-width: 560px) {
+  .mail-list {
+    padding: 10px;
+    gap: 10px;
+  }
+  .mail-card-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .mail-subject {
+    font-size: 14px;
+  }
+  .mail-card-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 }
 </style>

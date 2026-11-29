@@ -18,6 +18,15 @@ public class MailClassifyProperties {
     /** 是否启用自动分类总开关；关闭时同步完成后不再触发分类 */
     private boolean enabled = true;
 
+    /**
+     * 指定邮件分类使用的模型标识（对应 llm_model_config.model_id）。
+     * <p>
+     * 配置后优先使用该模型（仅当当前用户可见且启用时生效）；
+     * 未配置、模型不存在、已停用或对当前用户不可见时，自动回退到当前用户激活的模型。
+     * 用于把邮件分类单独切换到多模态/更快的模型，而不影响聊天等其他功能。
+     */
+    private String modelId;
+
     /** 置信度阈值：低于该值视为"无法明确判定"，转人工审核（默认 0.75） */
     private double confidenceThreshold = 0.75;
 
@@ -47,6 +56,9 @@ public class MailClassifyProperties {
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+    public String getModelId() { return modelId; }
+    public void setModelId(String modelId) { this.modelId = modelId; }
 
     public double getConfidenceThreshold() { return confidenceThreshold; }
     public void setConfidenceThreshold(double confidenceThreshold) { this.confidenceThreshold = confidenceThreshold; }

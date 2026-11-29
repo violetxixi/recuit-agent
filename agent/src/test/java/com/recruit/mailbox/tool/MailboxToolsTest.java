@@ -46,7 +46,7 @@ class MailboxToolsTest {
 
     @BeforeEach
     void setUp() {
-        tools = new MailboxTools(mailboxMapper, encryptor, imapClient, objectMapper);
+        tools = new MailboxTools(mailboxMapper, encryptor, imapClient, objectMapper, code -> true, null, null);
         CurrentUser me = new CurrentUser(USER_ID, "tester", "USER");
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(me, null,

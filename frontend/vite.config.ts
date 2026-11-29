@@ -15,7 +15,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    host: true, // 允许局域网访问
+    host: '0.0.0.0', // 允许局域网访问
+	allowedHosts: ['.trycloudflare.com'],
     proxy: {
       '/recruit': {
         target: 'http://localhost:8080',

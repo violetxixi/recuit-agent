@@ -95,11 +95,35 @@ public class ResumeService {
 
     /** 上传并解析单个简历 */
     private ResumeVO uploadOne(Long userId, MultipartFile file) {
-        ResumeFileStorage.StoredFile stored = storage.store(userId, file);
+        return ResumeVO.from(createAndParse(userId, storage.store(userId, file), null), false);
+    }
+
+    /**
+     * 邮件附件导入简历（系统内部调用）。
+     * <p>
+     * 与手动上传共用落盘、解析与失败降级逻辑；区别是显式传入归属用户（邮件接收人），
+     * 并记录 {@code sourceMailId}，配合 (user_id, source_mail_id) 唯一索引保证同一封邮件只导入一次。
+     * 解析失败不抛出异常，简历保留为 FAILED 状态，允许用户后续人工补齐。
+     */
+    public Resume importFromEmail(Long userId, String fileName, byte[] content, Long sourceMailId) {
+        if (userId == null) {
+            throw new BusinessException("邮件归属用户为空");
+        }
+        if (sourceMailId == null) {
+            throw new BusinessException("来源邮件 id 为空");
+        }
+        return createAndParse(userId, storage.store(userId, fileName, content), sourceMailId);
+    }
+
+    /** 落盘 + 建记录 + 解析（上传与邮件导入共用） */
+    private Resume createAndParse(Long userId, ResumeFileStorage.StoredFile stored, Long sourceMailId) {
         LocalDateTime now = LocalDateTime.now();
 
         Resume resume = new Resume();
         resume.setUserId(userId);
+        resume.setSourceMailId(sourceMailId);
+        // 来源标记：有来源邮件即邮件附件入库，否则视为手动上传（V17 新增列）
+        resume.setSource(sourceMailId == null ? Resume.SOURCE_UPLOAD : Resume.SOURCE_MAIL);
         resume.setFileName(stored.originalName());
         resume.setFileType(stored.extension());
         resume.setFilePath(stored.relativePath());
@@ -131,7 +155,7 @@ public class ResumeService {
         }
         resume.setUpdateTime(LocalDateTime.now());
         resumeMapper.updateById(resume);
-        return ResumeVO.from(resume, false);
+        return resume;
     }
 
     /** 按扩展名选择抽取方式：图片走多模态模型，其余走文档文本抽取 */

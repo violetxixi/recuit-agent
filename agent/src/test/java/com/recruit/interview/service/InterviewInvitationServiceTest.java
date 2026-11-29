@@ -2,8 +2,11 @@ package com.recruit.interview.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.recruit.auth.CurrentUserHolder;
 import com.recruit.common.BusinessException;
+import com.recruit.interview.ai.service.AiInterviewService;
 import com.recruit.interview.config.InterviewProperties;
 import com.recruit.interview.dto.InterviewInvitationVO;
 import com.recruit.interview.dto.InterviewPublicResult;
@@ -23,7 +26,6 @@ import com.recruit.resume.entity.Resume;
 import com.recruit.resume.mapper.JobDescriptionMapper;
 import com.recruit.resume.mapper.MatchResultMapper;
 import com.recruit.resume.mapper.ResumeMapper;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -66,26 +68,21 @@ class InterviewInvitationServiceTest {
     @Mock private JobDescriptionMapper jobMapper;
     @Mock private MatchResultMapper matchMapper;
     @Mock private UserMailboxMapper mailboxMapper;
+    @Mock private AiInterviewService aiInterviewService;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    /** 与 Spring Boot 默认 ObjectMapper 保持一致：LocalDateTime 以 ISO 字符串序列化 */
+    private final ObjectMapper objectMapper = new ObjectMapper()
+            .registerModule(new JavaTimeModule())
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     private InterviewProperties properties;
     private InterviewInvitationService service;
-
-    private MockedStatic<CurrentUserHolder> holderMock;
 
     @BeforeEach
     void setUp() {
         properties = new InterviewProperties();
         service = new InterviewInvitationService(invitationMapper, taskMapper, settingService, logService,
                 mailService, meetingProvider, llmModelService, resumeMapper, jobMapper, matchMapper,
-                mailboxMapper, properties, objectMapper);
-        holderMock = mockStatic(CurrentUserHolder.class);
-        holderMock.when(CurrentUserHolder::getUserId).thenReturn(ME);
-    }
-
-    @AfterEach
-    void tearDown() {
-        holderMock.close();
+                mailboxMapper, properties, objectMapper, aiInterviewService);
     }
 
     @Test
@@ -121,7 +118,7 @@ class InterviewInvitationServiceTest {
         assertThat(vo.getMeetingUrl()).isEqualTo("https://meet.jit.si/room-1");
         assertThat(vo.getScore()).isEqualByComparingTo(new BigDecimal("88.0"));
         verify(invitationMapper).insert(any(InterviewInvitation.class));
-        verify(mailService).sendInvitation(any(InterviewInvitation.class), anyList());
+        verify(mailService).sendInvitation(any(InterviewInvitation.class), anyList(), any());
     }
 
     @Test
@@ -167,9 +164,12 @@ class InterviewInvitationServiceTest {
         invitation.setUserId(OTHER);
         when(invitationMapper.selectById(5L)).thenReturn(invitation);
 
-        assertThatThrownBy(() -> service.detail(5L))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
+        try (MockedStatic<CurrentUserHolder> holderMock = mockStatic(CurrentUserHolder.class)) {
+            holderMock.when(CurrentUserHolder::getUserId).thenReturn(ME);
+            assertThatThrownBy(() -> service.detail(5L))
+                    .isInstanceOf(BusinessException.class)
+                    .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
+        }
     }
 
     // ==================== 辅助 ====================

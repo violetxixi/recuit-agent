@@ -25,11 +25,19 @@ public class Resume {
     /** 解析状态：解析失败（可人工录入修正） */
     public static final String STATUS_FAILED = "FAILED";
 
+    /** 来源：用户手动上传 */
+    public static final String SOURCE_UPLOAD = "UPLOAD";
+    /** 来源：邮件附件自动入库 */
+    public static final String SOURCE_MAIL = "MAIL";
+
     @TableId(type = IdType.AUTO)
     private Long id;
 
     /** 上传人 id（数据隔离维度） */
     private Long userId;
+
+    /** 来源邮件 id（mail_message.id）；手动上传为空 */
+    private Long sourceMailId;
 
     /** 原始文件名 */
     private String fileName;
@@ -79,6 +87,9 @@ public class Resume {
     /** 技能标签（逗号分隔） */
     private String skills;
 
+    /** 简历来源：UPLOAD=手动上传，MAIL=邮件附件入库（V17 新增） */
+    private String source;
+
     private LocalDateTime createTime;
 
     private LocalDateTime updateTime;
@@ -88,6 +99,9 @@ public class Resume {
 
     public Long getUserId() { return userId; }
     public void setUserId(Long userId) { this.userId = userId; }
+
+    public Long getSourceMailId() { return sourceMailId; }
+    public void setSourceMailId(Long sourceMailId) { this.sourceMailId = sourceMailId; }
 
     public String getFileName() { return fileName; }
     public void setFileName(String fileName) { this.fileName = fileName; }
@@ -136,6 +150,9 @@ public class Resume {
 
     public String getSkills() { return skills; }
     public void setSkills(String skills) { this.skills = skills; }
+
+    public String getSource() { return source; }
+    public void setSource(String source) { this.source = source; }
 
     public LocalDateTime getCreateTime() { return createTime; }
     public void setCreateTime(LocalDateTime createTime) { this.createTime = createTime; }

@@ -183,7 +183,8 @@ public class ResumeRuleParser {
 
     /** 专业：优先标签，其次 "XX专业" */
     private String extractMajor(String text) {
-        Matcher label = Pattern.compile("(?:专\\s*业|Major)\\s*[:：]?\\s*([^\\n，,；;|]{2,30})",
+        // 标签必须带冒号（"专业：xxx"）：若冒号可选，会把"专业技能"当成专业标签并取到"技能"。
+        Matcher label = Pattern.compile("(?:专\\s*业|Major)\\s*[:：]\\s*([^\\n，,；;|]{2,30})",
                 Pattern.CASE_INSENSITIVE).matcher(text);
         if (label.find()) {
             return label.group(1).trim();

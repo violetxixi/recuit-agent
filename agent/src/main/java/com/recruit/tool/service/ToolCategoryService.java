@@ -10,6 +10,7 @@ import com.recruit.tool.entity.AgentTool;
 import com.recruit.tool.entity.ToolCategory;
 import com.recruit.tool.mapper.AgentToolMapper;
 import com.recruit.tool.mapper.ToolCategoryMapper;
+import com.recruit.tool.support.DbToolSwitch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -42,10 +43,13 @@ public class ToolCategoryService {
 
     private final ToolCategoryMapper categoryMapper;
     private final AgentToolMapper toolMapper;
+    private final DbToolSwitch toolSwitch;
 
-    public ToolCategoryService(ToolCategoryMapper categoryMapper, AgentToolMapper toolMapper) {
+    public ToolCategoryService(ToolCategoryMapper categoryMapper, AgentToolMapper toolMapper,
+                               DbToolSwitch toolSwitch) {
         this.categoryMapper = categoryMapper;
         this.toolMapper = toolMapper;
+        this.toolSwitch = toolSwitch;
     }
 
     // ==================== 查询 ====================
@@ -185,6 +189,7 @@ public class ToolCategoryService {
         tool.setCreateTime(now);
         tool.setUpdateTime(now);
         toolMapper.insert(tool);
+        toolSwitch.invalidate();
         log.info("新增 Agent 工具 id={}, code={}", tool.getId(), tool.getToolCode());
         return toView(tool, category.getName());
     }
@@ -206,6 +211,7 @@ public class ToolCategoryService {
         }
         tool.setUpdateTime(LocalDateTime.now());
         toolMapper.updateById(tool);
+        toolSwitch.invalidate();
         log.info("更新 Agent 工具 id={}, code={}", id, tool.getToolCode());
         return toView(tool, category.getName());
     }
@@ -213,6 +219,7 @@ public class ToolCategoryService {
     public void deleteTool(Long id) {
         requireTool(id);
         toolMapper.deleteById(id);
+        toolSwitch.invalidate();
         log.info("删除 Agent 工具 id={}", id);
     }
 

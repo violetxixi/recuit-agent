@@ -39,6 +39,14 @@ public class InterviewProperties {
     /** 邮件中确认/拒绝链接的站点前缀（需包含 context-path，如 http://localhost:8080/recruit） */
     private String publicBaseUrl = "http://localhost:8080/recruit";
 
+    /**
+     * 候选人 AI 面试页面所在的前端站点地址（不含 context-path）。
+     * <p>
+     * 用于生成候选人免登录面试链接：{@code base + /interview/room?token=xxx}。
+     * 本地开发默认前端 Vite 端口 5173；生产部署时改为实际前端域名。
+     */
+    private String candidatePageBaseUrl = "http://localhost:5173";
+
     public boolean isAutoInviteEnabled() { return autoInviteEnabled; }
     public void setAutoInviteEnabled(boolean autoInviteEnabled) { this.autoInviteEnabled = autoInviteEnabled; }
 
@@ -62,4 +70,7 @@ public class InterviewProperties {
 
     public String getPublicBaseUrl() { return publicBaseUrl; }
     public void setPublicBaseUrl(String publicBaseUrl) { this.publicBaseUrl = publicBaseUrl; }
+
+    public String getCandidatePageBaseUrl() { return candidatePageBaseUrl; }
+    public void setCandidatePageBaseUrl(String candidatePageBaseUrl) { this.candidatePageBaseUrl = candidatePageBaseUrl; }
 }

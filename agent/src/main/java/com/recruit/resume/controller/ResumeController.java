@@ -6,6 +6,9 @@ import com.recruit.resume.dto.BatchUploadResult;
 import com.recruit.resume.dto.ResumeUpdateRequest;
 import com.recruit.resume.dto.ResumeVO;
 import com.recruit.resume.service.ResumeService;
+import com.recruit.task.dto.AsyncTaskType;
+import com.recruit.task.dto.AsyncTaskVO;
+import com.recruit.task.service.AsyncTaskService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,9 +32,11 @@ import org.springframework.web.multipart.MultipartFile;
 public class ResumeController {
 
     private final ResumeService service;
+    private final AsyncTaskService taskService;
 
-    public ResumeController(ResumeService service) {
+    public ResumeController(ResumeService service, AsyncTaskService taskService) {
         this.service = service;
+        this.taskService = taskService;
     }
 
     /** 批量上传简历（PDF/Word/图片），逐个文件独立解析 */
@@ -50,6 +55,16 @@ public class ResumeController {
     @PostMapping("/{id}/reparse")
     public Result<ResumeVO> reparse(@PathVariable Long id) {
         return Result.success(service.reparse(id));
+    }
+
+    /**
+     * 重新解析（异步）：立即返回 taskId，用 GET /tasks/{id} 查询进度与结果。
+     * 图片简历可能调用多模态模型，耗时较长，推荐使用本接口避免请求超时。
+     */
+    @PostMapping("/{id}/reparse-task")
+    public Result<AsyncTaskVO> reparseTask(@PathVariable Long id) {
+        return Result.success(taskService.submit(AsyncTaskType.RESUME_REPARSE, id, "简历重新解析",
+                () -> service.reparse(id)));
     }
 
     /** 关键词分页搜索（姓名/手机/邮箱/技能/文件名），可按解析状态过滤 */

@@ -1,8 +1,10 @@
 package com.recruit.mailclassify.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.recruit.auth.CurrentUser;
 import com.recruit.common.BusinessException;
+import com.recruit.conversation.dto.PageResult;
 import com.recruit.llm.entity.LlmModelConfig;
 import com.recruit.llm.service.AesEncryptor;
 import com.recruit.llm.service.ChatModelFactory;
@@ -12,6 +14,8 @@ import com.recruit.mailbox.mapper.UserMailboxMapper;
 import com.recruit.mailclassify.config.MailClassifyProperties;
 import com.recruit.mailclassify.dto.ClassifyStatsVO;
 import com.recruit.mailclassify.dto.MailClassificationDetailVO;
+import com.recruit.mailclassify.dto.MailboxBriefVO;
+import com.recruit.mailclassify.dto.SyncedMailBriefVO;
 import com.recruit.mailclassify.entity.MailClassification;
 import com.recruit.mailclassify.entity.MailClassificationLabel;
 import com.recruit.mailclassify.mapper.MailClassificationLabelMapper;
@@ -31,6 +35,8 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +69,7 @@ class MailClassifyServiceTest {
     @Mock private AesEncryptor encryptor;
     @Mock private LlmModelService llmModelService;
     @Mock private ChatModelFactory modelFactory;
+    @Mock private MailResumeImportService mailResumeImportService;
 
     private MailClassifyService service;
 
@@ -70,7 +77,8 @@ class MailClassifyServiceTest {
     void setUp() {
         MailClassifyProperties properties = new MailClassifyProperties();
         service = new MailClassifyService(classificationMapper, labelMapper, messageMapper, mailboxMapper,
-                encryptor, llmModelService, modelFactory, new ResumeRuleEngine(), properties);
+                encryptor, llmModelService, modelFactory, new ResumeRuleEngine(), properties,
+                mailResumeImportService);
         login(USER_ID);
     }
 
@@ -100,6 +108,8 @@ class MailClassifyServiceTest {
         verify(modelFactory, never()).build(any(LlmModelConfig.class), any(Duration.class));
         // 自动标注回流
         verify(labelMapper).insert(any(MailClassificationLabel.class));
+        // 自动通过为简历 → 触发简历导入
+        verify(mailResumeImportService).triggerAsync(USER_ID, MAIL_ID);
     }
 
     @Test
@@ -185,7 +195,6 @@ class MailClassifyServiceTest {
         MailClassification updated = updateCaptor.getValue();
         assertThat(updated.getStatus()).isEqualTo(MailClassifyService.STATUS_MANUAL_APPROVED);
         assertThat(updated.getIsResume()).isEqualTo(1);
-        assertThat(updated.getSyncedToResume()).isEqualTo(1);
         assertThat(updated.getReviewBy()).isEqualTo(USER_ID);
         assertThat(updated.getReviewTime()).isNotNull();
 
@@ -199,6 +208,8 @@ class MailClassifyServiceTest {
 
         assertThat(vo.getStatus()).isEqualTo(MailClassifyService.STATUS_MANUAL_APPROVED);
         assertThat(vo.getMailboxEmail()).isEqualTo("user@example.com");
+        // 人工确认为简历 → 触发简历导入
+        verify(mailResumeImportService).triggerAsync(USER_ID, MAIL_ID);
     }
 
     @Test
@@ -240,6 +251,157 @@ class MailClassifyServiceTest {
         assertThat(stats.getAccuracySample()).isEqualTo(2);
         assertThat(stats.getAutoAccuracy()).isEqualTo(0.5);
         assertThat(stats.getAvgCostMs()).isEqualTo(12.5);
+    }
+
+    /**
+     * 回归用例：用户还没有任何分类记录时，上一版实现会在 avgCostMs 处抛 NPE，
+     * 导致 GET /mail-classify/stats 返回 500「系统繁忙，请稍后重试」。
+     * 场景一：聚合查询返回空列表。
+     */
+    @Test
+    void stats_noClassificationRecords_returnsZeroAvgCost() {
+        when(classificationMapper.selectCount(any(QueryWrapper.class))).thenReturn(0L);
+        when(classificationMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of());
+        when(classificationMapper.selectMaps(any(QueryWrapper.class))).thenReturn(List.of());
+
+        ClassifyStatsVO stats = service.stats();
+
+        assertThat(stats.getTotal()).isZero();
+        assertThat(stats.getAvgCostMs()).isZero();
+    }
+
+    /**
+     * 回归用例：MySQL 在无记录时返回一行 AVG 为 NULL，MyBatis 会把"整行全 NULL"映射为 [null]。
+     * 这正是线上触发 NPE（List.get(0) 为 null）的真实行为。
+     */
+    @Test
+    void stats_nullRowFromAggregate_doesNotThrowAndReturnsZero() {
+        when(classificationMapper.selectCount(any(QueryWrapper.class))).thenReturn(0L);
+        when(classificationMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of());
+        when(classificationMapper.selectMaps(any(QueryWrapper.class)))
+                .thenReturn(Collections.singletonList(null));
+
+        ClassifyStatsVO stats = service.stats();
+
+        assertThat(stats.getAvgCostMs()).isZero();
+    }
+
+    /** 边界用例：聚合行存在但 avg_cost 取值为 null / 非数值时，按 0 处理而不是抛异常 */
+    @Test
+    void stats_nullOrNonNumericAvgValue_returnsZero() {
+        when(classificationMapper.selectCount(any(QueryWrapper.class))).thenReturn(0L);
+        when(classificationMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of());
+        Map<String, Object> row = new HashMap<>();
+        row.put("avg_cost", null);
+        when(classificationMapper.selectMaps(any(QueryWrapper.class))).thenReturn(List.of(row));
+
+        assertThat(service.stats().getAvgCostMs()).isZero();
+    }
+
+    /** 边界用例：MySQL AVG 返回 DECIMAL（BigDecimal）时仍能正确换算并四舍五入 */
+    @Test
+    void stats_bigDecimalAvg_roundsToFourDecimals() {
+        when(classificationMapper.selectCount(any(QueryWrapper.class))).thenReturn(0L);
+        when(classificationMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of());
+        Map<String, Object> row = new HashMap<>();
+        row.put("avg_cost", new java.math.BigDecimal("12.345678"));
+        when(classificationMapper.selectMaps(any(QueryWrapper.class))).thenReturn(List.of(row));
+
+        assertThat(service.stats().getAvgCostMs()).isEqualTo(12.3457);
+    }
+
+    // ==================== 邮箱 / 同步邮件概览 ====================
+
+    @Test
+    void mailboxes_returnsCountAndImapFlag() {
+        UserMailbox defaultBox = mailbox();
+        defaultBox.setIsDefault(1);
+        defaultBox.setImapHost("imap.qq.com");
+        defaultBox.setImapPasswordCipher("CIPHER");
+        defaultBox.setSyncStatus("SUCCESS");
+        UserMailbox second = new UserMailbox();
+        second.setId(2L);
+        second.setUserId(USER_ID);
+        second.setEmail("backup@example.com");
+        second.setIsDefault(0);
+        when(mailboxMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of(defaultBox, second));
+        // 两次 count：默认邮箱 5 封，第二个邮箱 0 封
+        when(messageMapper.selectCount(any(QueryWrapper.class))).thenReturn(5L, 0L);
+
+        List<MailboxBriefVO> result = service.mailboxes();
+
+        assertThat(result).hasSize(2);
+        assertThat(result.get(0).getEmail()).isEqualTo("user@example.com");
+        assertThat(result.get(0).getImapConfigured()).isTrue();
+        assertThat(result.get(0).getMessageCount()).isEqualTo(5L);
+        assertThat(result.get(1).getImapConfigured()).isFalse();
+        // 未同步过时状态回退为 IDLE
+        assertThat(result.get(1).getSyncStatus()).isEqualTo("IDLE");
+    }
+
+    @Test
+    void syncedMails_foreignMailbox_throws403() {
+        UserMailbox other = mailbox();
+        other.setUserId(999L);
+        when(mailboxMapper.selectById(MAILBOX_ID)).thenReturn(other);
+
+        assertThatThrownBy(() -> service.syncedMails(MAILBOX_ID, null, 1, 10))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
+    }
+
+    @Test
+    void syncedMails_returnsMailsWithClassificationStatus() {
+        when(mailboxMapper.selectById(MAILBOX_ID)).thenReturn(mailbox());
+        MailMessage first = mail("应聘 Java", "HR", "hr@corp.example.com", "简历.pdf", "C1");
+        first.setReceivedAt(LocalDateTime.now());
+        MailMessage second = mail("本周周报", "同事", "c@corp.example.com", null, "C2");
+        second.setId(11L);
+        Page<MailMessage> page = new Page<>(1, 20);
+        page.setRecords(List.of(first, second));
+        page.setTotal(2);
+        when(messageMapper.selectPage(any(Page.class), any(QueryWrapper.class))).thenReturn(page);
+        // 第一封已有待审核分类，第二封未分类
+        when(classificationMapper.selectList(any(QueryWrapper.class)))
+                .thenReturn(List.of(pendingClassification(USER_ID)));
+
+        PageResult<SyncedMailBriefVO> result = service.syncedMails(MAILBOX_ID, null, 1, 20);
+
+        assertThat(result.getRecords()).hasSize(2);
+        SyncedMailBriefVO classified = result.getRecords().get(0);
+        assertThat(classified.getMailId()).isEqualTo(MAIL_ID);
+        assertThat(classified.getClassificationId()).isEqualTo(5L);
+        assertThat(classified.getClassifyStatus()).isEqualTo(MailClassifyService.STATUS_PENDING);
+        assertThat(result.getRecords().get(1).getClassificationId()).isNull();
+    }
+
+    @Test
+    void classifyAndDetail_foreignMail_throws403() {
+        MailMessage other = mail("主题", "张三", "a@b.com", null, "CIPHER");
+        other.setUserId(999L);
+        when(messageMapper.selectById(MAIL_ID)).thenReturn(other);
+
+        assertThatThrownBy(() -> service.classifyAndDetail(MAIL_ID))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
+    }
+
+    @Test
+    void classifyAndDetail_alreadyClassified_isIdempotent() {
+        MailMessage mail = mail("应聘", "HR", "hr@corp.example.com", "简历.pdf", "");
+        MailClassification existing = pendingClassification(USER_ID);
+        when(messageMapper.selectById(MAIL_ID)).thenReturn(mail);
+        // classifyMail 的幂等检查 + classifyAndDetail 查记录都会命中同一条
+        when(classificationMapper.selectOne(any(QueryWrapper.class))).thenReturn(existing);
+        when(classificationMapper.selectById(existing.getId())).thenReturn(existing);
+        when(mailboxMapper.selectById(MAILBOX_ID)).thenReturn(mailbox());
+
+        MailClassificationDetailVO detail = service.classifyAndDetail(MAIL_ID);
+
+        assertThat(detail.getId()).isEqualTo(existing.getId());
+        assertThat(detail.getStatus()).isEqualTo(MailClassifyService.STATUS_PENDING);
+        // 已分类时不再插入分类记录，人工审核结果不会被覆盖
+        verify(classificationMapper, never()).insert(any(MailClassification.class));
     }
 
     // ==================== 测试辅助 ====================

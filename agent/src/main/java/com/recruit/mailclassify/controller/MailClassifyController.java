@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
+
 /**
  * 邮件自动分类与人工审核接口。
  * 路径前缀（含 context-path）：/recruit/mail-classify
@@ -49,6 +51,16 @@ public class MailClassifyController {
     @GetMapping("/stats")
     public Result<ClassifyStatsVO> stats() {
         return Result.success(service.stats());
+    }
+
+    /**
+     * 回溯补偿：为历史未分类邮件补分类，并重试已判定为简历但未导入简历库的记录。
+     * <p>
+     * 异步执行，只返回本次提交数量，不阻塞请求。
+     */
+    @PostMapping("/backfill")
+    public Result<Map<String, Object>> backfill() {
+        return Result.success(service.backfill());
     }
 
     /** 分类详情：含解密后的邮件正文，供审核判断 */

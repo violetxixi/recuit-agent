@@ -135,10 +135,11 @@ public class MatchService {
         merged.setDutyWeight(pick(request.getDutyWeight(), current.getDutyWeight()));
         merged.setRequirementWeight(pick(request.getRequirementWeight(), current.getRequirementWeight()));
 
-        int[] values = {merged.getEducationWeight(), merged.getExperienceWeight(), merged.getSkillWeight(),
+        // 使用包装类型数组，先判空再参与计算（Integer 参数可能为 null）
+        Integer[] values = {merged.getEducationWeight(), merged.getExperienceWeight(), merged.getSkillWeight(),
                 merged.getDutyWeight(), merged.getRequirementWeight()};
         int sum = 0;
-        for (int value : values) {
+        for (Integer value : values) {
             if (value == null || value < 0) {
                 throw new BusinessException("权重必须是非负整数");
             }

@@ -91,16 +91,21 @@ public class InterviewScheduler {
         }
     }
 
-    /** 待确认邀约超过确认有效期 → EXPIRED */
+    /** 待确认邀约超过确认截止时间 → EXPIRED（expire_at 为空时回退 create_time + TTL） */
     public void expireOverdueInvitations() {
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime deadline = now.minusHours(Math.max(properties.getConfirmTokenTtlHours(), 1));
-        List<InterviewInvitation> overdue = invitationMapper.selectList(new QueryWrapper<InterviewInvitation>()
+        long ttlHours = Math.max(properties.getConfirmTokenTtlHours(), 1);
+        List<InterviewInvitation> pending = invitationMapper.selectList(new QueryWrapper<InterviewInvitation>()
                 .eq("status", InterviewInvitation.STATUS_PENDING_CONFIRM)
-                .lt("create_time", deadline)
                 .orderByAsc("create_time")
                 .last("limit " + EXPIRE_BATCH_SIZE));
-        for (InterviewInvitation invitation : overdue) {
+        for (InterviewInvitation invitation : pending) {
+            LocalDateTime expireAt = invitation.getExpireAt() != null
+                    ? invitation.getExpireAt()
+                    : (invitation.getCreateTime() == null ? null : invitation.getCreateTime().plusHours(ttlHours));
+            if (expireAt == null || !expireAt.isBefore(now)) {
+                continue;
+            }
             UpdateWrapper<InterviewInvitation> update = new UpdateWrapper<>();
             update.eq("id", invitation.getId())
                     .eq("status", InterviewInvitation.STATUS_PENDING_CONFIRM)
@@ -180,8 +185,8 @@ public class InterviewScheduler {
                 throw new IllegalStateException("面试时间缺失");
             }
 
-            if (InterviewInvitation.STATUS_CONFIRMED.equals(status)) {
-                // 面试开始前 10 分钟：正式创建会议
+            // 仅线上面试需要「开始前 10 分钟正式创建会议」；现场面试直接发提醒
+            if (InterviewInvitation.STATUS_CONFIRMED.equals(status) && isOnline(invitation)) {
                 meetingProvider.ensureMeetingReady(invitation.getMeetingCode(),
                         invitation.getScheduledStart(), invitation.getScheduledEnd());
                 UpdateWrapper<InterviewInvitation> update = new UpdateWrapper<>();
@@ -318,6 +323,12 @@ public class InterviewScheduler {
         int index = Math.min(Math.max(retry - 1, 0), backoffs.size() - 1);
         Integer minutes = backoffs.get(index);
         return minutes == null || minutes < 0 ? 1 : minutes;
+    }
+
+    /** 历史数据 interview_mode 为空时按线上面试处理 */
+    private boolean isOnline(InterviewInvitation invitation) {
+        return invitation.getInterviewMode() == null || invitation.getInterviewMode().isBlank()
+                || InterviewInvitation.MODE_ONLINE.equals(invitation.getInterviewMode());
     }
 
     /** 补充岗位名称，供提醒邮件展示（jdTitle 为非 DB 字段） */

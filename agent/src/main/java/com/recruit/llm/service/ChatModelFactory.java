@@ -1,8 +1,11 @@
 package com.recruit.llm.service;
 
 import com.recruit.llm.entity.LlmModelConfig;
+import com.recruit.llm.support.Utf8SseHttpClientBuilder;
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -43,6 +46,15 @@ public class ChatModelFactory {
                 }
             });
 
+    /** 流式模型缓存：与同步模型分开，避免两条链路的超时/配置互相覆盖 */
+    private final Map<String, StreamingChatModel> streamingCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, StreamingChatModel> eldest) {
+                    return size() > MAX_CACHED_MODELS;
+                }
+            });
+
     public ChatModelFactory(AesEncryptor encryptor) {
         this.encryptor = encryptor;
     }
@@ -68,8 +80,40 @@ public class ChatModelFactory {
         return cache.computeIfAbsent(key, k -> doBuild(config, effective));
     }
 
-    private ChatModel doBuild(LlmModelConfig config, Duration timeout) {
+    /**
+     * 构建流式 ChatModel（SSE/Token 流式输出使用）。
+     * <p>
+     * 与同步模型一样按配置指纹 + 超时缓存：流式模型内部同样持有 HTTP 客户端，
+     * 每次请求新建会浪费连接池，也会让 AiServices 代理缓存失效。
+     */
+    public StreamingChatModel buildStreaming(LlmModelConfig config) {
+        return buildStreaming(config, DEFAULT_TIMEOUT);
+    }
+
+    public StreamingChatModel buildStreaming(LlmModelConfig config, Duration timeout) {
+        Duration effective = timeout == null ? DEFAULT_TIMEOUT : timeout;
+        String key = cacheKey(config) + "|" + effective.toMillis();
+        return streamingCache.computeIfAbsent(key, k -> doBuildStreaming(config, effective));
+    }
+
+    private StreamingChatModel doBuildStreaming(LlmModelConfig config, Duration timeout) {
         String plainKey = encryptor.decrypt(config.getApiKey());
+        return OpenAiStreamingChatModel.builder()
+                // 关键：langchain4j 1.0.0 的 SSE 解析器未指定字符集，中文 Windows（默认 GBK）
+                // 会把 UTF-8 字节按 GBK 解码导致流式回复乱码。这里注入 UTF-8 解析包装器修复。
+                .httpClientBuilder(new Utf8SseHttpClientBuilder())
+                .apiKey(plainKey)
+                .baseUrl(config.getApiBase())
+                .modelName(config.getModelId())
+                .temperature(0.7)
+                // 流式模型没有 maxRetries：流式请求失败直接回调 onError，由上层转成友好提示
+                .timeout(timeout)
+                .logRequests(true)
+                .logResponses(true)
+                .build();
+    }
+
+    private ChatModel doBuild(LlmModelConfig config, Duration timeout) {        String plainKey = encryptor.decrypt(config.getApiKey());
         return OpenAiChatModel.builder()
                 .apiKey(plainKey)
                 .baseUrl(config.getApiBase())

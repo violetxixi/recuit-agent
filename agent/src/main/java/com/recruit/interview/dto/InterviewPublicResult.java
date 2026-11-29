@@ -20,8 +20,14 @@ public class InterviewPublicResult {
 
     private LocalDateTime scheduledEnd;
 
-    /** 确认成功时展示会议链接 */
+    /** 确认成功时展示会议链接（线上） */
     private String meetingUrl;
+
+    /** 确认成功时展示面试地点（现场） */
+    private String location;
+
+    /** 面试方式：ONLINE / ONSITE */
+    private String interviewMode;
 
     public InterviewPublicResult() {
     }
@@ -59,4 +65,10 @@ public class InterviewPublicResult {
 
     public String getMeetingUrl() { return meetingUrl; }
     public void setMeetingUrl(String meetingUrl) { this.meetingUrl = meetingUrl; }
+
+    public String getLocation() { return location; }
+    public void setLocation(String location) { this.location = location; }
+
+    public String getInterviewMode() { return interviewMode; }
+    public void setInterviewMode(String interviewMode) { this.interviewMode = interviewMode; }
 }

@@ -16,7 +16,7 @@ import java.time.LocalDateTime;
  *   <li>{@code confidence}：判定置信度（0~1），低于阈值即转人工；</li>
  *   <li>{@code judgeSource}：RULE（规则直判）/ LLM（模型判定）/ NONE（无可用模型等降级）；</li>
  *   <li>{@code status}：AUTO_APPROVED / PENDING_REVIEW / MANUAL_APPROVED / MANUAL_REJECTED；</li>
- *   <li>{@code syncedToResume}：人工审核结果是否已同步到简历系统（本项目暂无外部简历系统，用本地标记表示）。</li>
+ *   <li>{@code syncedToResume}：是否已成功导入简历库（1=已生成简历，由导入服务回写）。</li>
  * </ul>
  * 每封邮件只保留一条记录（mail_id 唯一），重复同步不会产生重复分类。
  */
@@ -57,8 +57,17 @@ public class MailClassification {
     private String modelId;
     /** 本次分类耗时（毫秒），用于性能分析 */
     private Integer costMs;
-    /** 1=结果已同步到简历系统（本地标记） */
+    /** 1=已导入简历库；0=未导入 */
     private Integer syncedToResume;
+
+    /** 导入生成的简历 id；未导入为空 */
+    private Long resumeId;
+    /** 导入状态：NOT_IMPORTED / IMPORTED / SKIPPED / FAILED */
+    private String importStatus;
+    /** 导入跳过/失败原因 */
+    private String importError;
+    /** 最近一次导入尝试时间 */
+    private LocalDateTime importTime;
 
     private Long reviewBy;
     private LocalDateTime reviewTime;
@@ -119,6 +128,18 @@ public class MailClassification {
 
     public Integer getSyncedToResume() { return syncedToResume; }
     public void setSyncedToResume(Integer syncedToResume) { this.syncedToResume = syncedToResume; }
+
+    public Long getResumeId() { return resumeId; }
+    public void setResumeId(Long resumeId) { this.resumeId = resumeId; }
+
+    public String getImportStatus() { return importStatus; }
+    public void setImportStatus(String importStatus) { this.importStatus = importStatus; }
+
+    public String getImportError() { return importError; }
+    public void setImportError(String importError) { this.importError = importError; }
+
+    public LocalDateTime getImportTime() { return importTime; }
+    public void setImportTime(LocalDateTime importTime) { this.importTime = importTime; }
 
     public Long getReviewBy() { return reviewBy; }
     public void setReviewBy(Long reviewBy) { this.reviewBy = reviewBy; }

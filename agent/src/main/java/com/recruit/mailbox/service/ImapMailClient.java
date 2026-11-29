@@ -26,6 +26,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -60,6 +61,8 @@ public class ImapMailClient {
     private static final int MAX_BODY_CHARS = 20_000;
     /** 同步摘要（snippet）最大字符数，与 mail_message.snippet 列宽匹配 */
     private static final int MAX_SNIPPET_CHARS = 200;
+    /** 单个附件下载上限（20MB），防止超大附件拖垮导入流程 */
+    private static final int MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     /** IMAP 连接参数（password 为明文，只在内存中使用，不落库、不打日志） */
@@ -69,6 +72,11 @@ public class ImapMailClient {
     /** 邮件摘要（列表/筛选返回） */
     public record MailSummary(int messageNumber, String subject, String from, String fromAddress,
                               String sentDate, boolean seen, int size) {
+    }
+
+    /** 邮件轻量摘要（列表 + 正文片段），供聊天页邮件卡片展示 */
+    public record MailBrief(int messageNumber, String subject, String from, String fromAddress,
+                            String sentDate, boolean seen, String snippet) {
     }
 
     /** 邮件详情（正文 + 附件名） */
@@ -114,6 +122,46 @@ public class ImapMailClient {
         }
     }
 
+    /**
+     * 批量读取邮件轻量摘要（含正文片段），供聊天页的邮件卡片一次性补齐摘要内容。
+     * <p>
+     * 与 {@link #detail} 的区别：不返回完整正文与附件，只取前 {@link #MAX_SNIPPET_CHARS} 个字符；
+     * 单封读取失败只跳过该封，不影响其他邮件。
+     *
+     * @param config        邮箱连接参数
+     * @param messageNumbers 收件箱邮件序号（来自 Agent 的 listMails/searchMails 结果）
+     */
+    public List<MailBrief> brief(MailConfig config, List<Integer> messageNumbers)
+            throws MessagingException, IOException {
+        List<MailBrief> result = new ArrayList<>();
+        if (messageNumbers == null || messageNumbers.isEmpty()) {
+            return result;
+        }
+        try (Connection connection = open(config, Folder.READ_ONLY)) {
+            for (Integer number : messageNumbers) {
+                if (number == null || number < 1) {
+                    continue;
+                }
+                try {
+                    Message message = requireMessage(connection.folder, number);
+                    String body = extractText(message);
+                    result.add(new MailBrief(
+                            number,
+                            safeSubject(message),
+                            firstDisplayAddress(message.getFrom()),
+                            firstAddress(message.getFrom()),
+                            formatDate(message.getSentDate() != null ? message.getSentDate() : message.getReceivedDate()),
+                            message.isSet(Flags.Flag.SEEN),
+                            toSnippet(body)));
+                } catch (Exception e) {
+                    // 邮件可能已被移动/删除，跳过该封即可
+                    log.debug("读取邮件摘要失败 messageNumber={}: {}", number, e.getMessage());
+                }
+            }
+        }
+        return result;
+    }
+
     /** 查看指定邮件（收件箱内序号）的完整内容 */
     public MailDetail detail(MailConfig config, int messageNumber) throws MessagingException, IOException {
         try (Connection connection = open(config, Folder.READ_ONLY)) {
@@ -134,6 +182,59 @@ public class ImapMailClient {
                     body,
                     attachments);
         }
+    }
+
+    /**
+     * 按 UID 下载指定附件（只读，不改变服务端已读状态）。
+     * <p>
+     * 邮件同步只保存附件名，不保存文件内容；简历导入时按需回源 IMAP 拉取一次附件。
+     * 未找到同名附件返回 null，由调用方转为"跳过"状态。
+     *
+     * @param uid      IMAP UID（mail_message.uid）
+     * @param fileName 附件名（mail_message.attachment_names 中的一项）
+     */
+    public byte[] downloadAttachment(MailConfig config, long uid, String fileName)
+            throws MessagingException, IOException {
+        if (fileName == null || fileName.isBlank()) {
+            return null;
+        }
+        try (Connection connection = open(config, Folder.READ_ONLY)) {
+            UIDFolder uidFolder = requireUidFolder(connection.folder);
+            Message message = uidFolder.getMessageByUID(uid);
+            if (message == null) {
+                return null;
+            }
+            return findAttachment(message, fileName.trim());
+        }
+    }
+
+    /** 递归查找同名附件并读取字节（命中第一个即返回） */
+    private byte[] findAttachment(Part part, String target) throws MessagingException, IOException {
+        String name = part.getFileName();
+        if (name != null && !name.isBlank() && decodeText(name).equals(target)) {
+            try (InputStream in = part.getInputStream()) {
+                byte[] data = in.readAllBytes();
+                if (data.length > MAX_ATTACHMENT_BYTES) {
+                    throw new IOException("附件超过 20MB 限制");
+                }
+                return data;
+            }
+        }
+        if (part.isMimeType("multipart/*")) {
+            Multipart multipart = (Multipart) part.getContent();
+            for (int i = 0; i < multipart.getCount(); i++) {
+                byte[] data = findAttachment(multipart.getBodyPart(i), target);
+                if (data != null) {
+                    return data;
+                }
+            }
+        } else if (part.isMimeType("message/rfc822")) {
+            Object nested = part.getContent();
+            if (nested instanceof Part nestedPart) {
+                return findAttachment(nestedPart, target);
+            }
+        }
+        return null;
     }
 
     /**
@@ -511,6 +612,17 @@ public class ImapMailClient {
         if (text == null) return "";
         if (text.length() <= MAX_BODY_CHARS) return text;
         return text.substring(0, MAX_BODY_CHARS) + "\n...（正文过长，已截断）";
+    }
+
+    /** 正文 → 单行摘要：压缩空白并截断到 snippet 列宽 */
+    private String toSnippet(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String normalized = text.replaceAll("\\s+", " ").trim();
+        return normalized.length() <= MAX_SNIPPET_CHARS
+                ? normalized
+                : normalized.substring(0, MAX_SNIPPET_CHARS);
     }
 
     private String decodeText(String text) {

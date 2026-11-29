@@ -17,6 +17,8 @@ import com.recruit.mailclassify.config.MailClassifyProperties;
 import com.recruit.mailclassify.dto.ClassifyStatsVO;
 import com.recruit.mailclassify.dto.MailClassificationDetailVO;
 import com.recruit.mailclassify.dto.MailClassificationVO;
+import com.recruit.mailclassify.dto.MailboxBriefVO;
+import com.recruit.mailclassify.dto.SyncedMailBriefVO;
 import com.recruit.mailclassify.entity.MailClassification;
 import com.recruit.mailclassify.entity.MailClassificationLabel;
 import com.recruit.mailclassify.mapper.MailClassificationLabelMapper;
@@ -34,10 +36,14 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -52,8 +58,8 @@ import java.util.stream.Collectors;
  * 绝不阻塞同步主流程。分类链路：
  * <ol>
  *   <li><b>规则预筛</b>（{@link ResumeRuleEngine}）：毫秒级，高置信直接定论并自动通过；</li>
- *   <li><b>LLM 判定</b>：规则无法明确判定时，调用当前用户激活模型，强制 JSON 输出
- *       （isResume / confidence / reason），单次调用受 llmTimeoutMs 限制；</li>
+ *   <li><b>LLM 判定</b>：规则无法明确判定时，调用分类专用模型（未配置时回退当前用户激活模型），
+ *       强制 JSON 输出（isResume / confidence / reason），单次调用受 llmTimeoutMs 限制；</li>
  *   <li><b>人工审核</b>：置信度低于阈值、模型超时、返回非法 JSON、无可用模型等情况，
  *       一律落 PENDING_REVIEW 进入人工队列，不做强制自动分类。</li>
  * </ol>
@@ -92,6 +98,7 @@ public class MailClassifyService {
     private final ChatModelFactory modelFactory;
     private final ResumeRuleEngine ruleEngine;
     private final MailClassifyProperties properties;
+    private final MailResumeImportService mailResumeImportService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** 分类专用线程池：与同步线程隔离，队列满时直接降级转人工，绝不阻塞调用方 */
@@ -105,7 +112,8 @@ public class MailClassifyService {
                                LlmModelService llmModelService,
                                ChatModelFactory modelFactory,
                                ResumeRuleEngine ruleEngine,
-                               MailClassifyProperties properties) {
+                               MailClassifyProperties properties,
+                               MailResumeImportService mailResumeImportService) {
         this.classificationMapper = classificationMapper;
         this.labelMapper = labelMapper;
         this.messageMapper = messageMapper;
@@ -115,6 +123,7 @@ public class MailClassifyService {
         this.modelFactory = modelFactory;
         this.ruleEngine = ruleEngine;
         this.properties = properties;
+        this.mailResumeImportService = mailResumeImportService;
 
         int threads = Math.max(1, properties.getThreadPoolSize());
         int queueSize = Math.max(1, properties.getQueueCapacity());
@@ -226,13 +235,36 @@ public class MailClassifyService {
     }
 
     /**
-     * 规则无法定论 → 调用当前用户激活模型判定。
+     * 解析邮件分类使用的模型。
+     * <p>
+     * 优先使用 {@code mail.classify.model-id} 指定的模型（如 qwen3-vl:4b），
+     * 未配置、已停用、不存在或对当前用户不可见时，回退到当前用户激活模型。
+     */
+    private LlmModelConfig resolveClassifyModel(Long userId) {
+        String preferred = properties.getModelId();
+        if (preferred != null && !preferred.isBlank()) {
+            try {
+                LlmModelConfig model = llmModelService.resolveVisibleModelForUser(userId, preferred);
+                if (model != null) {
+                    return model;
+                }
+                log.warn("邮件分类专用模型不可用，回退激活模型 userId={}, modelId={}", userId, preferred);
+            } catch (Exception e) {
+                log.warn("解析邮件分类专用模型失败，回退激活模型 userId={}, modelId={}, error={}",
+                        userId, preferred, e.getMessage());
+            }
+        }
+        return llmModelService.resolveActiveModelForUser(userId);
+    }
+
+    /**
+     * 规则无法定论 → 调用分类专用模型（未配置时回退当前用户激活模型）判定。
      * 任何失败（无模型 / 超时 / 非法 JSON）都降级为待人工审核，并保留原因。
      */
     private Outcome fromLlm(Long userId, MailMessage mail, String body, ResumeRuleEngine.RuleResult rule) {
         LlmModelConfig model;
         try {
-            model = llmModelService.resolveActiveModelForUser(userId);
+            model = resolveClassifyModel(userId);
         } catch (Exception e) {
             return new Outcome(null, null, rule.confidence(), SOURCE_NONE,
                     "无可用模型，转人工审核；规则命中：" + joinRules(rule.matchedRules()), null);
@@ -297,6 +329,11 @@ public class MailClassifyService {
         if (outcome.aiIsResume() != null) {
             insertLabel(entity, outcome.aiIsResume(), LABEL_SOURCE_AUTO,
                     outcome.confidence(), null, now);
+        }
+
+        // 自动通过且判定为简历 → 异步导入简历库（失败不影响分类结果）
+        if (Integer.valueOf(1).equals(outcome.finalIsResume()) && STATUS_AUTO_APPROVED.equals(entity.getStatus())) {
+            mailResumeImportService.triggerAsync(mail.getUserId(), mail.getId());
         }
     }
 
@@ -386,7 +423,7 @@ public class MailClassifyService {
         int label = isResume ? 1 : 0;
         entity.setIsResume(label);
         entity.setStatus(label == 1 ? STATUS_MANUAL_APPROVED : STATUS_MANUAL_REJECTED);
-        entity.setSyncedToResume(1);
+        // syncedToResume 由导入服务在真正生成简历后回写，避免"审核通过但无简历"的假同步
         entity.setReviewBy(me);
         entity.setReviewTime(now);
         entity.setUpdateTime(now);
@@ -394,9 +431,68 @@ public class MailClassifyService {
 
         // 人工标注回流（同一邮件可能已有 AUTO 标注，这里追加 MANUAL，作为真值）
         insertLabel(entity, label, LABEL_SOURCE_MANUAL, 1.0D, me, now);
+        // 确认为简历 → 异步导入简历库
+        if (label == 1) {
+            mailResumeImportService.triggerAsync(me, entity.getMailId());
+        }
         log.info("邮件分类人工审核完成 classificationId={}, mailId={}, isResume={}, reviewer={}",
                 id, entity.getMailId(), label, me);
         return detail(id);
+    }
+
+    /**
+     * 回溯补偿：为本用户尚未分类的历史邮件补分类，并重试"已判定为简历但未成功导入"的记录。
+     * <p>
+     * 只提交异步任务并立即返回统计，适合修复"分类功能上线前已同步"的存量邮件；
+     * 不走全量同步，避免清空本地副本。单次提交量受分类线程池队列限制，队列满的邮件落待人工审核。
+     */
+    public Map<String, Object> backfill() {
+        if (!properties.isEnabled()) {
+            throw new BusinessException("邮件自动分类已关闭，请先在配置中开启 mail.classify.enabled");
+        }
+        Long me = currentUserId();
+        List<MailMessage> mails = messageMapper.selectList(new QueryWrapper<MailMessage>().eq("user_id", me));
+        List<MailClassification> existing = classificationMapper.selectList(
+                new QueryWrapper<MailClassification>().eq("user_id", me));
+        Set<Long> classifiedMailIds = new HashSet<>();
+        for (MailClassification entity : existing) {
+            classifiedMailIds.add(entity.getMailId());
+        }
+
+        int submitted = 0;
+        int rejected = 0;
+        for (MailMessage mail : mails) {
+            if (classifiedMailIds.contains(mail.getId())) {
+                continue;
+            }
+            try {
+                executor.execute(() -> classifyMail(me, mail.getId()));
+                submitted++;
+            } catch (RejectedExecutionException e) {
+                savePendingForBusyQueue(me, mail.getId());
+                rejected++;
+            }
+        }
+
+        int importRetried = 0;
+        for (MailClassification entity : existing) {
+            boolean approved = STATUS_AUTO_APPROVED.equals(entity.getStatus())
+                    || STATUS_MANUAL_APPROVED.equals(entity.getStatus());
+            boolean imported = MailResumeImportService.STATUS_IMPORTED.equals(entity.getImportStatus());
+            if (Integer.valueOf(1).equals(entity.getIsResume()) && approved && !imported) {
+                mailResumeImportService.triggerAsync(me, entity.getMailId());
+                importRetried++;
+            }
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("totalMails", mails.size());
+        result.put("newlyClassified", submitted);
+        result.put("rejected", rejected);
+        result.put("importRetried", importRetried);
+        log.info("邮件分类回溯完成 userId={}, total={}, submitted={}, rejected={}, importRetried={}",
+                me, mails.size(), submitted, rejected, importRetried);
+        return result;
     }
 
     /** 分类效果统计：自动/待审核/已审核数量 + 自动分类准确率（对比人工真值） */
@@ -432,12 +528,158 @@ public class MailClassifyService {
         return vo;
     }
 
+    // ==================== 邮箱 / 同步邮件概览（聊天 Agent 工具使用） ====================
+
+    /**
+     * 当前用户绑定的全部邮箱概览（默认邮箱排最前）。
+     * <p>
+     * 供聊天 Agent 回答"我有哪些邮箱"：返回邮箱 id、地址、是否默认、是否配置 IMAP、
+     * 同步状态与已同步邮件数。不返回 IMAP 账号/密码等敏感信息。
+     * 邮件数量按 user_id + mailbox_id 精确统计（单个用户最多 5 个邮箱，逐条 count 成本可接受）。
+     */
+    public List<MailboxBriefVO> mailboxes() {
+        Long me = currentUserId();
+        List<UserMailbox> boxes = mailboxMapper.selectList(new QueryWrapper<UserMailbox>()
+                .eq("user_id", me)
+                .orderByDesc("is_default")
+                .orderByAsc("id"));
+        List<MailboxBriefVO> result = new ArrayList<>();
+        for (UserMailbox box : boxes) {
+            MailboxBriefVO vo = new MailboxBriefVO();
+            vo.setMailboxId(box.getId());
+            vo.setEmail(box.getEmail());
+            vo.setIsDefault(box.getIsDefault());
+            vo.setImapConfigured(isImapConfigured(box));
+            vo.setSyncStatus(box.getSyncStatus() == null ? "IDLE" : box.getSyncStatus());
+            vo.setLastSyncAt(box.getLastSyncAt());
+            vo.setMessageCount(nullToZero(messageMapper.selectCount(new QueryWrapper<MailMessage>()
+                    .eq("user_id", me)
+                    .eq("mailbox_id", box.getId()))));
+            result.add(vo);
+        }
+        return result;
+    }
+
+    /**
+     * 查询指定邮箱已同步到本地的邮件（按接收时间倒序，支持关键词与分页）。
+     * <p>
+     * 供聊天 Agent 回答"这个邮箱有哪些邮件"：返回的 {@code mailId} 可直接传给
+     * {@link #classifyAndDetail(Long)} 做分类。列表同时回填已有分类状态，避免重复分类。
+     *
+     * @param mailboxId 绑定邮箱 id（必须是当前用户的邮箱，否则 403）
+     * @param keyword   关键词，匹配主题/摘要/发件人；为空表示不过滤
+     */
+    public PageResult<SyncedMailBriefVO> syncedMails(Long mailboxId, String keyword, int page, int size) {
+        Long me = currentUserId();
+        UserMailbox box = requireOwnedMailbox(me, mailboxId);
+        int pageNo = Math.max(page, 1);
+        int pageSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
+
+        QueryWrapper<MailMessage> wrapper = new QueryWrapper<>();
+        wrapper.eq("user_id", me).eq("mailbox_id", mailboxId);
+        if (keyword != null && !keyword.isBlank()) {
+            String kw = keyword.trim();
+            wrapper.and(w -> w.like("subject", kw)
+                    .or().like("snippet", kw)
+                    .or().like("from_addr", kw)
+                    .or().like("from_name", kw));
+        }
+        wrapper.orderByDesc("received_at").orderByDesc("id");
+
+        Page<MailMessage> result = messageMapper.selectPage(new Page<>(pageNo, pageSize), wrapper);
+        Map<Long, MailClassification> classifications = loadClassifications(me, result.getRecords());
+        List<SyncedMailBriefVO> records = new ArrayList<>();
+        for (MailMessage mail : result.getRecords()) {
+            records.add(toSyncedMailVO(mail, box.getEmail(), classifications.get(mail.getId())));
+        }
+        return new PageResult<>(pageNo, pageSize, result.getTotal(), records);
+    }
+
+    /**
+     * 立即对指定同步邮件执行简历分类，并返回分类详情（供聊天 Agent 调用）。
+     * <p>
+     * 幂等：{@link #classifyMail(Long, Long)} 发现已有分类记录会直接跳过，
+     * 因此重复调用不会覆盖人工审核结果；分类完成后统一按分类记录 id 返回详情。
+     *
+     * @param mailId 本地邮件 id（mail_message.id）
+     * @return 分类详情（含判定依据、置信度、正文摘要）
+     */
+    public MailClassificationDetailVO classifyAndDetail(Long mailId) {
+        Long me = currentUserId();
+        if (mailId == null || mailId < 1) {
+            throw new BusinessException("邮件 id 必须为正整数，可先调用 listMailboxMails 获取");
+        }
+        MailMessage mail = messageMapper.selectById(mailId);
+        if (mail == null || !me.equals(mail.getUserId())) {
+            throw new BusinessException(403, "无权访问该邮件");
+        }
+        classifyMail(me, mailId);
+        MailClassification entity = findByMailId(mailId);
+        if (entity == null) {
+            throw new BusinessException("邮件分类未完成，请稍后重试，或到「邮件分类」页面查看");
+        }
+        return detail(entity.getId());
+    }
+
     // ==================== 私有辅助 ====================
 
     private MailClassification findByMailId(Long mailId) {
         QueryWrapper<MailClassification> wrapper = new QueryWrapper<>();
         wrapper.eq("mail_id", mailId).last("limit 1");
         return classificationMapper.selectOne(wrapper);
+    }
+
+    /** 批量加载某一页邮件的分类结果，key = mailId */
+    private Map<Long, MailClassification> loadClassifications(Long userId, List<MailMessage> mails) {
+        if (mails == null || mails.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<Long> mailIds = mails.stream().map(MailMessage::getId).collect(Collectors.toList());
+        QueryWrapper<MailClassification> wrapper = new QueryWrapper<>();
+        wrapper.eq("user_id", userId).in("mail_id", mailIds);
+        List<MailClassification> list = classificationMapper.selectList(wrapper);
+        Map<Long, MailClassification> map = new HashMap<>();
+        for (MailClassification entity : list) {
+            map.put(entity.getMailId(), entity);
+        }
+        return map;
+    }
+
+    /** 邮件摘要 → 工具返回值（不含正文，控制模型上下文大小） */
+    private SyncedMailBriefVO toSyncedMailVO(MailMessage mail, String mailboxEmail,
+                                              MailClassification classification) {
+        SyncedMailBriefVO vo = new SyncedMailBriefVO();
+        vo.setMailId(mail.getId());
+        vo.setMailboxId(mail.getMailboxId());
+        vo.setMailboxEmail(mailboxEmail);
+        vo.setSubject(mail.getSubject());
+        vo.setFromName(mail.getFromName());
+        vo.setFromAddr(mail.getFromAddr());
+        vo.setReceivedAt(mail.getReceivedAt());
+        vo.setAttachmentNames(mail.getAttachmentNames());
+        vo.setIsRead(mail.getIsRead());
+        if (classification != null) {
+            vo.setClassificationId(classification.getId());
+            vo.setClassifyStatus(classification.getStatus());
+            vo.setIsResume(classification.getIsResume());
+        }
+        return vo;
+    }
+
+    /** 邮箱归属校验：不存在或非本人一律 403，避免通过 mailboxId 越权 */
+    private UserMailbox requireOwnedMailbox(Long userId, Long mailboxId) {
+        UserMailbox box = mailboxId == null ? null : mailboxMapper.selectById(mailboxId);
+        if (box == null || !userId.equals(box.getUserId())) {
+            throw new BusinessException(403, "无权访问该邮箱");
+        }
+        return box;
+    }
+
+    /** 是否具备 IMAP 连接基础信息（地址 + 密码密文） */
+    private boolean isImapConfigured(UserMailbox box) {
+        return box != null
+                && box.getImapHost() != null && !box.getImapHost().isBlank()
+                && box.getImapPasswordCipher() != null && !box.getImapPasswordCipher().isBlank();
     }
 
     private void insertLabel(MailClassification classification, int label, String source,
@@ -487,6 +729,10 @@ public class MailClassifyService {
         vo.setModelId(entity.getModelId());
         vo.setCostMs(entity.getCostMs());
         vo.setSyncedToResume(entity.getSyncedToResume());
+        vo.setResumeId(entity.getResumeId());
+        vo.setImportStatus(entity.getImportStatus() == null ? "NOT_IMPORTED" : entity.getImportStatus());
+        vo.setImportError(entity.getImportError());
+        vo.setImportTime(entity.getImportTime());
         vo.setReviewTime(entity.getReviewTime());
         vo.setCreateTime(entity.getCreateTime());
         if (mail != null) {
@@ -519,16 +765,31 @@ public class MailClassifyService {
         return nullToZero(classificationMapper.selectCount(wrapper));
     }
 
+    /**
+     * 平均分类耗时（毫秒）。
+     * <p>
+     * 这里有两个必须处理的边界，否则统计接口会直接 500：
+     * <ol>
+     *   <li>用户还没有任何分类记录时，MySQL 的 {@code AVG(cost_ms)} 返回 NULL，用 IFNULL 兜底为 0；</li>
+     *   <li>MyBatis 默认 {@code returnInstanceForEmptyRow=false}，聚合查询返回的"整行全 NULL"结果会被映射成
+     *       {@code null} 元素（List 长度为 1 但元素为 null），因此不能直接 {@code maps.get(0).get(...)}。</li>
+     * </ol>
+     */
     private Double avgCostMs(Long userId) {
         QueryWrapper<MailClassification> wrapper = new QueryWrapper<>();
-        wrapper.select("AVG(cost_ms) AS avg_cost").eq("user_id", userId);
+        wrapper.select("IFNULL(AVG(cost_ms), 0) AS avg_cost").eq("user_id", userId);
         List<Map<String, Object>> maps = classificationMapper.selectMaps(wrapper);
         if (maps == null || maps.isEmpty()) {
             return 0D;
         }
-        Object value = maps.get(0).get("avg_cost");
-        if (value instanceof Number number) {
-            return round(number.doubleValue());
+        for (Map<String, Object> row : maps) {
+            if (row == null) {
+                // 整行全 NULL 被 MyBatis 映射为 null 元素，跳过
+                continue;
+            }
+            Object value = row.get("avg_cost");
+            // 值为 NULL 或类型异常时按 0 处理，统计数据缺失不应让整个接口失败
+            return value instanceof Number number ? round(number.doubleValue()) : 0D;
         }
         return 0D;
     }

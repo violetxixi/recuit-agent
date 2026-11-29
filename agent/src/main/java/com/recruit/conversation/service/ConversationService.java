@@ -52,6 +52,14 @@ public interface ConversationService {
     /** 更新单条消息内容 */
     MessageVO updateMessage(Long sessionId, Long messageId, MessageUpdateRequest request);
 
+    /**
+     * 更新助手消息内容（Agent 场景的"正在生成"占位消息原地替换）。
+     * <p>
+     * 与 {@link #updateMessage} 的区别：同时刷新会话的最后消息摘要/时间，
+     * 保证左侧会话列表不会一直停留在占位文案上。
+     */
+    void updateAssistantMessage(Long sessionId, Long messageId, String content);
+
     /** 删除单条消息，并原子递减会话消息数 */
     void deleteMessage(Long sessionId, Long messageId);
 }

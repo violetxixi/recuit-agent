@@ -4,6 +4,20 @@ server:
     # 统一上下文前缀，健康检查最终路径为 /recruit/health
     context-path: /recruit
 
+  # ---------- 响应压缩 ----------
+  # 开启 GZIP 压缩，但 mime-types 中【故意不包含 text/event-stream】：
+  # SSE 依赖逐块 flush，一旦被压缩层缓冲攒包，前端首屏要等整个响应结束才渲染，
+  # 流式效果直接退化为一次性响应。其余 JSON/HTML/CSS 等普通响应照常压缩。
+  compression:
+    enabled: true
+    min-response-size: 2048
+    mime-types:
+      - application/json
+      - application/javascript
+      - text/html
+      - text/css
+      - text/plain
+
 spring:
   application:
     name: recruit-agent
@@ -56,7 +70,7 @@ spring:
     host: ${MAIL_HOST:smtp.qq.com}
     port: ${MAIL_PORT:465}
     username: ${MAIL_USERNAME:2946028167@qq.com}
-    password: ${MAIL_PASSWORD:amdjeqaazvabdddi}
+    password: ${MAIL_PASSWORD:}
     default-encoding: UTF-8
     properties:
       mail:
@@ -110,6 +124,9 @@ mail:
   classify:
     # 自动分类总开关：关闭后同步完成不再触发分类
     enabled: true
+    # 邮件分类专用模型标识（llm_model_config.model_id）：优先使用该模型，
+    # 未配置/不存在/已停用/对当前用户不可见时回退到用户激活模型
+    model-id: "qwen3-vl:4b"
     # 置信度阈值：低于该值视为"无法明确判定"，转人工审核（不做强制分类）
     confidence-threshold: 0.75
     # 规则预筛：分数达到 high 直接判定为简历；不高于 low 直接判定为非简历
@@ -126,6 +143,31 @@ mail:
     # 队列容量：满了直接降级转人工审核，绝不阻塞同步主流程
     queue-capacity: 500
 
+# ---------- Agent 分层记忆 ----------
+# 短期对话记忆 + 长期用户偏好 + 关键信息提取，存储于 agent_memory（V12）
+memory:
+  # 总开关：关闭后不再检索/捕获记忆，管理页仍可查看与清理历史记忆
+  enabled: true
+  # 短期对话记忆每个会话保留的轮数（超出立即删除最旧的）
+  short-term-rounds: 20
+  # 短期记忆内存缓存：会话空闲多久后淘汰（分钟，默认 180）
+  short-term-ttl-minutes: 180
+  # 检索相关度阈值（0~100，0 表示不过滤；可在设置中心运行时修改）
+  retrieval-threshold: 0
+  # 短期记忆内存缓存最多保留多少个会话（LRU 淘汰，防止内存增长）
+  max-cached-sessions: 500
+  # 非永久长期记忆"未访问"自动清理天数（从最近访问时间起算）
+  long-term-expire-days: 90
+  # 生成回复前最多注入的记忆条数（避免挤占用户本次输入）
+  context-short-term-limit: 6
+  context-long-term-limit: 8
+  context-key-fact-limit: 8
+  # 注入上下文的字符上限
+  context-max-chars: 2000
+  # 异步捕获线程池：写记忆不阻塞对话返回，队列满时直接丢弃
+  capture-thread-pool-size: 2
+  capture-queue-capacity: 500
+
 # ---------- JWT 双 token 认证 ----------
 jwt:
   # HS256 签名密钥（至少 32 字节）；生产环境务必通过环境变量覆盖
@@ -138,6 +180,22 @@ jwt:
   refresh-rotate: true
   # 启动时播种 root 用户的默认密码，仅在数据库里还没有 root 时生效
   root-password: "admin123"
+
+# ---------- 多 Agent 编排（agent-as-tool） ----------
+# 主 Agent 通过委派工具把单一业务域任务交给子 Agent（邮件/分类/简历/招聘流程）
+agent:
+  subagent:
+    # 子 Agent 总开关：false 时委派工具直接返回可读错误，不影响主对话
+    enabled: true
+    # 是否把委派工具绑定给主 Agent：false 时退回"单 Agent 直接调工具"模式（主 Agent 看不到委派工具）
+    # P1 默认关闭：当前主 Agent 已按业务域裁剪工具，委派层与域内工具语义重叠；
+    # 需先用评测看板证明"委派比直接调用更准/更省"，再按需打开。
+    delegation-enabled: false
+    # 单次委派最长执行时间（秒）：包含子 Agent 的多轮工具调用与模型生成
+    timeout-seconds: 120
+  # 写操作确认令牌（P2）：待确认动作在内存保留时长，超时自动失效
+  confirm:
+    ttl-seconds: 300
 
 # ---------- AI 面试邀约 ----------
 interview:
@@ -160,3 +218,53 @@ interview:
   jitsi-base-url: "https://meet.jit.si"
   # 邮件中确认/拒绝链接的站点前缀（必须包含 context-path）
   public-base-url: "http://localhost:8080/recruit"
+  # 候选人 AI 面试页面所在的前端站点地址（不含 context-path），用于生成免登录面试链接
+  candidate-page-base-url: "http://localhost:5173"
+  # ---------- AI 面试官（候选人在线多轮文本面试） ----------
+  ai:
+    # 固定提问轮数：答满后自动结束并生成评分报告
+    total-rounds: 6
+    # 候选人面试链接有效期（小时）
+    token-ttl-hours: 24
+    # 单次回答的最大字数
+    answer-max-length: 2000
+
+# ---------- 本地 MCP 服务（Model Context Protocol） ----------
+# 传输方式：Streamable HTTP（JSON-RPC 2.0），复用 server.port=8080 + context-path=/recruit
+# 实际端点：http://localhost:8080/recruit/mcp （POST 请求/通知，DELETE 结束会话）
+mcp:
+  server:
+    # 关闭后 /mcp 端点不再注册，其他业务不受影响
+    enabled: true
+    # 出现在 initialize 响应的 serverInfo 中
+    name: recruit-agent-mcp
+    version: 1.0.0
+    # 服务端支持的最新协议版本；客户端请求的版本受支持时按客户端版本协商
+    protocol-version: "2025-06-18"
+    # P4 收口：明确 MCP 是协议实验，不是业务 Agent 能力出口
+    instructions: "本服务是 MCP 协议实验端点，仅提供 echo、当前时间与服务信息，不承载业务 Agent 工具；招聘业务能力请通过 /recruit/llm 聊天接口使用。"
+    # 仅用于文档/资源展示；实际映射固定为 /mcp（含 context-path 即该值）
+    endpoint: "/recruit/mcp"
+    # 严格会话模式：true 时 initialize 之后必须携带 Mcp-Session-Id（默认 false 便于 curl 调试）
+    require-session: false
+    # 可选本地令牌：非空时要求请求头 X-MCP-Token 匹配，避免使用 Authorization 与 JWT 过滤器冲突
+    auth-token: ""
+
+# ---------- 个人工具扩展（HTTP / MCP / 自定义函数） ----------
+personal-tool:
+  # 单用户最多创建的个人工具数量
+  max-tools-per-user: 50
+  # 单轮对话最多下发多少个个人工具给模型（避免挤占上下文）
+  max-exposed-tools: 20
+  # 是否允许访问内网/回环地址：本地调试内网 MCP 时可临时打开，生产务必保持 false
+  allow-private-network: true
+  # 未显式配置时的默认超时（毫秒）
+  default-timeout-ms: 15000
+  # 单个工具允许配置的最大超时（毫秒）
+  max-timeout-ms: 120000
+  # 单次调用允许读取的最大响应体（字节，默认 1MB）
+  max-response-bytes: 1048576
+  # 是否记录个人工具调用日志
+  call-log-enabled: true
+  # 启用工具列表的本地缓存时间（毫秒）
+  cache-ttl-ms: 10000

@@ -7,6 +7,9 @@ import com.recruit.mailsync.dto.MailMessageVO;
 import com.recruit.mailsync.dto.SyncAccountVO;
 import com.recruit.mailsync.dto.SyncResult;
 import com.recruit.mailsync.service.MailSyncService;
+import com.recruit.task.dto.AsyncTaskType;
+import com.recruit.task.dto.AsyncTaskVO;
+import com.recruit.task.service.AsyncTaskService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,9 +33,11 @@ import java.util.List;
 public class MailSyncController {
 
     private final MailSyncService service;
+    private final AsyncTaskService taskService;
 
-    public MailSyncController(MailSyncService service) {
+    public MailSyncController(MailSyncService service, AsyncTaskService taskService) {
         this.service = service;
+        this.taskService = taskService;
     }
 
     /** 当前用户全部邮箱的同步状态（含本地邮件数），前端左侧列表使用 */
@@ -50,6 +55,18 @@ public class MailSyncController {
     public Result<SyncResult> sync(@PathVariable Long mailboxId,
                                    @RequestParam(defaultValue = "false") boolean full) {
         return Result.success(service.sync(mailboxId, full));
+    }
+
+    /**
+     * 手动同步（异步）：立即返回 taskId，用 GET /tasks/{id} 查询进度与结果。
+     * 全量同步可能持续数十秒，推荐使用本接口避免 HTTP 超时。
+     */
+    @PostMapping("/accounts/{mailboxId}/sync-task")
+    public Result<AsyncTaskVO> syncTask(@PathVariable Long mailboxId,
+                                        @RequestParam(defaultValue = "false") boolean full) {
+        return Result.success(taskService.submit(AsyncTaskType.MAIL_SYNC, mailboxId,
+                full ? "邮箱全量同步" : "邮箱增量同步",
+                () -> service.sync(mailboxId, full)));
     }
 
     /** 按邮箱分页查询本地邮件（关键词模糊匹配主题/摘要/发件人） */

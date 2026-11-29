@@ -26,6 +26,15 @@ public class InterviewInvitationVO {
     private String candidateEmail;
     private String interviewerEmail;
 
+    /** 面试方式：ONLINE 视频 / ONSITE 现场 */
+    private String interviewMode;
+    /** 现场面试地点（ONLINE 为空） */
+    private String location;
+    /** 给候选人的补充说明 */
+    private String note;
+    /** 候选人确认截止时间 */
+    private LocalDateTime expireAt;
+
     /** Agent 综合评分 */
     private BigDecimal score;
 
@@ -86,6 +95,18 @@ public class InterviewInvitationVO {
 
     public String getInterviewerEmail() { return interviewerEmail; }
     public void setInterviewerEmail(String interviewerEmail) { this.interviewerEmail = interviewerEmail; }
+
+    public String getInterviewMode() { return interviewMode; }
+    public void setInterviewMode(String interviewMode) { this.interviewMode = interviewMode; }
+
+    public String getLocation() { return location; }
+    public void setLocation(String location) { this.location = location; }
+
+    public String getNote() { return note; }
+    public void setNote(String note) { this.note = note; }
+
+    public LocalDateTime getExpireAt() { return expireAt; }
+    public void setExpireAt(LocalDateTime expireAt) { this.expireAt = expireAt; }
 
     public BigDecimal getScore() { return score; }
     public void setScore(BigDecimal score) { this.score = score; }

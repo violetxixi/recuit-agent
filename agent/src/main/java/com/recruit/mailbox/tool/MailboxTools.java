@@ -8,6 +8,10 @@ import com.recruit.llm.service.AesEncryptor;
 import com.recruit.mailbox.entity.UserMailbox;
 import com.recruit.mailbox.mapper.UserMailboxMapper;
 import com.recruit.mailbox.service.ImapMailClient;
+import com.recruit.eval.service.ToolCallLogService;
+import com.recruit.tool.support.AgentQueryContext;
+import com.recruit.tool.support.ToolConfirmationService;
+import com.recruit.tool.support.ToolSwitch;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.mail.AuthenticationFailedException;
@@ -49,13 +53,23 @@ public class MailboxTools {
     private final AesEncryptor encryptor;
     private final ImapMailClient imapClient;
     private final ObjectMapper objectMapper;
+    /** 工具启用开关：与其他工具包共用同一实现，保证 enabled 无旁路 */
+    private final ToolSwitch toolSwitch;
+    /** 写操作确认门禁（P2）：markMailRead/markMailUnread 需要用户确认 */
+    private final ToolConfirmationService confirmationService;
+    /** 评测/轨迹日志：邮箱工具也必须进入 tool_call_log，否则会话轨迹不完整 */
+    private final ToolCallLogService logService;
 
     public MailboxTools(UserMailboxMapper mailboxMapper, AesEncryptor encryptor,
-                        ImapMailClient imapClient, ObjectMapper objectMapper) {
+                        ImapMailClient imapClient, ObjectMapper objectMapper, ToolSwitch toolSwitch,
+                        ToolConfirmationService confirmationService, ToolCallLogService logService) {
         this.mailboxMapper = mailboxMapper;
         this.encryptor = encryptor;
         this.imapClient = imapClient;
         this.objectMapper = objectMapper;
+        this.toolSwitch = toolSwitch;
+        this.confirmationService = confirmationService;
+        this.logService = logService;
     }
 
     // ==================== Agent 工具方法 ====================
@@ -68,7 +82,7 @@ public class MailboxTools {
     public String listMails(
             @P("最多返回的邮件数量，默认 10，最大 50") Integer limit,
             @P("跳过最新邮件的条数，用于分页，默认 0") Integer offset) {
-        return execute(() -> {
+        return execute("listMails", null, () -> {
             ImapMailClient.MailConfig config = resolveConfig();
             List<ImapMailClient.MailSummary> mails = imapClient.list(
                     config, null, null, null, null, normalizeLimit(limit), normalizeOffset(offset));
@@ -87,8 +101,7 @@ public class MailboxTools {
             @P("起始日期，格式 yyyy-MM-dd，按收件时间筛选；可为空") String startDate,
             @P("结束日期，格式 yyyy-MM-dd（含当天）；可为空") String endDate,
             @P("最多返回的邮件数量，默认 10，最大 50") Integer limit) {
-        return execute(() -> {
-            // 先校验入参（日期），再做 IO，避免无谓的 IMAP 连接
+        return execute("searchMails", null, () -> {
             LocalDate start = parseDate(startDate, "起始日期");
             LocalDate end = parseDate(endDate, "结束日期");
             if (start != null && end != null && start.isAfter(end)) {
@@ -107,7 +120,7 @@ public class MailboxTools {
     @Tool(name = "getMailDetail", value = "查看收件箱中指定序号邮件的完整内容，包括主题、收发件人、时间、正文和附件名。")
     public String getMailDetail(
             @P("邮件序号（来自 listMails/searchMails 返回的 messageNumber）") Integer messageNumber) {
-        return execute(() -> {
+        return execute("getMailDetail", null, () -> {
             int number = requireMessageNumber(messageNumber);
             ImapMailClient.MailConfig config = resolveConfig();
             return imapClient.detail(config, number);
@@ -120,7 +133,7 @@ public class MailboxTools {
     @Tool(name = "markMailRead", value = "将收件箱中指定序号的邮件标记为已读。")
     public String markMailRead(
             @P("邮件序号（来自 listMails/searchMails 返回的 messageNumber）") Integer messageNumber) {
-        return mark(messageNumber, true);
+        return mark("markMailRead", messageNumber, true);
     }
 
     /**
@@ -129,14 +142,57 @@ public class MailboxTools {
     @Tool(name = "markMailUnread", value = "将收件箱中指定序号的邮件标记为未读。")
     public String markMailUnread(
             @P("邮件序号（来自 listMails/searchMails 返回的 messageNumber）") Integer messageNumber) {
-        return mark(messageNumber, false);
+        return mark("markMailUnread", messageNumber, false);
+    }
+
+    // ==================== 供 REST 接口复用（聊天页邮件卡片） ====================
+
+    /**
+     * 批量读取当前用户默认邮箱的邮件轻量摘要（含正文片段）。
+     * <p>
+     * 与 Agent 工具共用同一套 IMAP 配置解析逻辑，保证聊天页卡片和 Agent 看到的是同一个邮箱；
+     * 供 REST 接口调用时直接抛 {@link BusinessException}，由全局异常处理器返回标准 Result。
+     */
+    public List<ImapMailClient.MailBrief> briefs(List<Integer> messageNumbers) {
+        try {
+            return imapClient.brief(resolveConfig(), messageNumbers);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (AuthenticationFailedException e) {
+            throw new BusinessException("IMAP 认证失败：请检查邮箱账号/授权码，并确认邮箱已开启 IMAP 服务");
+        } catch (MessagingException e) {
+            log.warn("读取邮件摘要失败: {}", e.getMessage());
+            throw new BusinessException("IMAP 操作失败：" + friendlyMessage(e));
+        } catch (Exception e) {
+            log.error("读取邮件摘要异常", e);
+            throw new BusinessException("邮件操作失败：" + friendlyMessage(e));
+        }
+    }
+
+    /** 查看当前用户默认邮箱中指定序号的邮件详情（IMAP 只读，不会改变已读状态） */
+    public ImapMailClient.MailDetail detail(int messageNumber) {
+        int number = requireMessageNumber(messageNumber);
+        try {
+            return imapClient.detail(resolveConfig(), number);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (AuthenticationFailedException e) {
+            throw new BusinessException("IMAP 认证失败：请检查邮箱账号/授权码，并确认邮箱已开启 IMAP 服务");
+        } catch (MessagingException e) {
+            log.warn("读取邮件详情失败: {}", e.getMessage());
+            throw new BusinessException("IMAP 操作失败：" + friendlyMessage(e));
+        } catch (Exception e) {
+            log.error("读取邮件详情异常", e);
+            throw new BusinessException("邮件操作失败：" + friendlyMessage(e));
+        }
     }
 
     // ==================== 内部实现 ====================
 
     /** 标记已读/未读的共用逻辑 */
-    private String mark(Integer messageNumber, boolean seen) {
-        return execute(() -> {
+    private String mark(String toolName, Integer messageNumber, boolean seen) {
+        // 参数签名包含邮件序号：批量标记多封邮件时，每封都应有独立的确认卡片
+        return execute(toolName, toolName + ":" + messageNumber, () -> {
             int number = requireMessageNumber(messageNumber);
             ImapMailClient.MailConfig config = resolveConfig();
             imapClient.markSeen(config, number, seen);
@@ -160,8 +216,13 @@ public class MailboxTools {
         if (box == null) {
             throw new BusinessException("当前用户尚未绑定邮箱，请先在「邮箱绑定」页面完成绑定");
         }
+        return toConfig(box);
+    }
+
+    /** 绑定记录 → IMAP 连接参数；缺少主机/密码时给出可操作的提示 */
+    private ImapMailClient.MailConfig toConfig(UserMailbox box) {
         if (box.getImapHost() == null || box.getImapHost().isBlank()) {
-            throw new BusinessException("当前用户尚未配置 IMAP 连接信息，请先在「邮箱绑定」页面完善 IMAP 配置");
+            throw new BusinessException("该邮箱尚未配置 IMAP 连接信息，请先在「邮箱绑定」页面完善 IMAP 配置");
         }
         String password = encryptor.decrypt(box.getImapPasswordCipher());
         if (password == null || password.isBlank()) {
@@ -211,20 +272,73 @@ public class MailboxTools {
         }
     }
 
-    /** 统一的异常 → 结构化 JSON 包装 */
-    private String execute(MailAction action) {
+    /** 统一入口：启停校验 → 写操作确认门禁 → 真正执行 */
+    private String execute(String toolName, String actionKey, MailAction action) {
+        if (!toolSwitch.isEnabled(toolName)) {
+            return disabled(toolName);
+        }
+        String gate = confirmationService == null ? null
+                : confirmationService.gate(toolName, actionKey, () -> doExecute(toolName, action));
+        if (gate != null) {
+            return gate;
+        }
+        return doExecute(toolName, action);
+    }
+
+    /** 真正执行：异常 → 结构化 JSON，并写评测/轨迹日志与 SSE 工具事件 */
+    private String doExecute(String toolName, MailAction action) {
+        if (!toolSwitch.isEnabled(toolName)) {
+            return disabled(toolName);
+        }
+        long start = System.currentTimeMillis();
+        Long userId = CurrentUserHolder.getUserId();
+        AgentQueryContext.notifyToolStart(toolName);
+        String result;
+        boolean success;
         try {
-            return toJson(true, action.run(), null);
+            result = toJson(true, action.run(), null);
+            success = true;
         } catch (BusinessException e) {
-            return toJson(false, null, e.getMessage());
+            result = toJson(false, null, e.getMessage());
+            success = false;
         } catch (AuthenticationFailedException e) {
-            return toJson(false, null, "IMAP 认证失败：请检查邮箱账号/授权码，并确认邮箱已开启 IMAP 服务");
+            result = toJson(false, null, "IMAP 认证失败：请检查邮箱账号/授权码，并确认邮箱已开启 IMAP 服务");
+            success = false;
         } catch (MessagingException e) {
-            log.warn("邮箱工具 IMAP 调用失败: {}", e.getMessage());
-            return toJson(false, null, "IMAP 操作失败：" + friendlyMessage(e));
+            result = toJson(false, null, "IMAP 操作失败：" + friendlyMessage(e));
+            success = false;
         } catch (Exception e) {
-            log.error("邮箱工具执行异常", e);
-            return toJson(false, null, "邮件操作失败：" + friendlyMessage(e));
+            log.error("邮箱工具执行异常 tool={}", toolName, e);
+            result = toJson(false, null, "邮件操作失败：" + friendlyMessage(e));
+            success = false;
+        }
+        long elapsed = System.currentTimeMillis() - start;
+        AgentQueryContext.notifyToolEnd(toolName, success, elapsed);
+        if (success) {
+            log.info("工具调用完成 tool={}, userId={}, success=true, elapsed={}ms", toolName, userId, elapsed);
+        } else {
+            log.warn("工具调用完成 tool={}, userId={}, success=false, elapsed={}ms", toolName, userId, elapsed);
+        }
+        recordLog(toolName, success, elapsed);
+        return result;
+    }
+
+    /** 停用工具：不执行任何业务逻辑，但保留日志便于排查 */
+    private String disabled(String toolName) {
+        log.warn("工具已停用，拒绝执行 tool={}", toolName);
+        recordLog(toolName, false, 0L);
+        return toJson(false, null, "工具已停用：" + toolName + "，请联系管理员在「工具管理」中启用后再试");
+    }
+
+    /** 评测/轨迹日志异步落库，失败不影响工具返回 */
+    private void recordLog(String toolName, boolean success, long elapsedMs) {
+        if (logService == null) {
+            return;
+        }
+        try {
+            logService.recordAsync(toolName, AgentQueryContext.get(), success, elapsedMs);
+        } catch (RuntimeException e) {
+            log.debug("工具调用日志提交失败 tool={}: {}", toolName, e.getMessage());
         }
     }
 

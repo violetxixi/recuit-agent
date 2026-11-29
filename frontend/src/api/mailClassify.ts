@@ -33,6 +33,13 @@ export interface ClassificationRecord {
   modelId?: string | null
   costMs?: number
   syncedToResume?: number
+  /** 导入生成的简历 id；未导入为空 */
+  resumeId?: number | null
+  /** 导入状态：NOT_IMPORTED / IMPORTED / SKIPPED / FAILED */
+  importStatus?: string
+  /** 导入跳过/失败原因 */
+  importError?: string | null
+  importTime?: string | null
   reviewTime?: string | null
   createTime?: string | null
 }
@@ -92,4 +99,17 @@ export function reviewClassification(
 /** 分类效果统计 */
 export function getClassifyStats(): Promise<Result<ClassifyStats>> {
   return request.get('/mail-classify/stats')
+}
+
+/**
+ * 回溯补偿：为历史未分类邮件补分类，并重试已判定为简历但未导入的记录。
+ * 后端异步执行，只返回本次提交数量。
+ */
+export function backfillClassifications(): Promise<Result<{
+  totalMails: number
+  newlyClassified: number
+  rejected: number
+  importRetried: number
+}>> {
+  return request.post('/mail-classify/backfill')
 }

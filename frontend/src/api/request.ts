@@ -29,7 +29,10 @@ instance.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const auth = useAuthStore()
     const token = auth.accessToken
-    if (token) {
+    // skipAuth：候选人 AI 面试等免登录接口不携带 Authorization，
+    // 避免浏览器里残留的过期 token 被 JwtAuthFilter 直接判 401，影响匿名访问
+    const skipAuth = (config as InternalAxiosRequestConfig & { skipAuth?: boolean }).skipAuth
+    if (token && !skipAuth) {
       config.headers.Authorization = `Bearer ${token}`
     }
     return config

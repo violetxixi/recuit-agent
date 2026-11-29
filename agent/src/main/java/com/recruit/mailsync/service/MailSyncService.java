@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -359,6 +360,7 @@ public class MailSyncService {
         vo.setIsRead(message.getIsRead());
         vo.setSizeBytes(message.getSizeBytes());
         vo.setBody(decryptBody(message.getBodyCipher()));
+        vo.setAttachments(splitAttachmentNames(message.getAttachmentNames()));
 
         UserMailbox box = mailboxMapper.selectById(message.getMailboxId());
         vo.setMailboxEmail(box == null ? null : box.getEmail());
@@ -370,6 +372,17 @@ public class MailSyncService {
             vo.setIsRead(1);
         }
         return vo;
+    }
+
+    /** 附件文件名入库时按逗号拼接，详情接口拆回列表；空值返回空列表 */
+    private List<String> splitAttachmentNames(String attachmentNames) {
+        if (attachmentNames == null || attachmentNames.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(attachmentNames.split(","))
+                .map(String::trim)
+                .filter(name -> !name.isEmpty())
+                .collect(Collectors.toList());
     }
 
     /** 删除本地副本（不影响服务端邮件；下次全量同步会重新拉回） */

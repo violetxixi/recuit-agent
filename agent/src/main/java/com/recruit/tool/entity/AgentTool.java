@@ -33,6 +33,18 @@ public class AgentTool {
     /** 1=启用，0=停用 */
     private Integer enabled;
 
+    /** 风险级别：L0 只读 / L1 低风险写 / L2 需确认写（与 AgentToolCatalog 一致） */
+    private String riskLevel;
+
+    /** 1=写操作，0=只读 */
+    private Integer writeOperation;
+
+    /** 1=调用前需用户确认 */
+    private Integer needConfirm;
+
+    /** 默认超时（毫秒） */
+    private Integer timeoutMs;
+
     /** 同分类内展示排序 */
     private Integer sort;
 
@@ -57,6 +69,18 @@ public class AgentTool {
 
     public Integer getEnabled() { return enabled; }
     public void setEnabled(Integer enabled) { this.enabled = enabled; }
+
+    public String getRiskLevel() { return riskLevel; }
+    public void setRiskLevel(String riskLevel) { this.riskLevel = riskLevel; }
+
+    public Integer getWriteOperation() { return writeOperation; }
+    public void setWriteOperation(Integer writeOperation) { this.writeOperation = writeOperation; }
+
+    public Integer getNeedConfirm() { return needConfirm; }
+    public void setNeedConfirm(Integer needConfirm) { this.needConfirm = needConfirm; }
+
+    public Integer getTimeoutMs() { return timeoutMs; }
+    public void setTimeoutMs(Integer timeoutMs) { this.timeoutMs = timeoutMs; }
 
     public Integer getSort() { return sort; }
     public void setSort(Integer sort) { this.sort = sort; }

@@ -255,6 +255,43 @@ public class ConversationServiceImpl implements ConversationService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    public void updateAssistantMessage(Long sessionId, Long messageId, String content) {
+        Long userId = currentUserId();
+        requireOwnedSession(sessionId, userId);
+        ChatMessage message = requireOwnedMessage(sessionId, messageId, userId);
+        if (!"ASSISTANT".equals(message.getRole())) {
+            throw new BusinessException("只能更新助手消息");
+        }
+        String normalized = content == null ? "" : content.trim();
+        if (normalized.isEmpty()) {
+            throw new BusinessException("消息内容不能为空");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        message.setContent(normalized);
+        message.setUpdateTime(now);
+        try {
+            int rows = messageMapper.updateById(message);
+            if (rows == 0) {
+                throw new BusinessException("消息已被删除，请刷新后重试");
+            }
+            // 占位消息就是当前最后一条：同步刷新会话预览/时间，避免列表一直显示"正在生成回复…"
+            UpdateWrapper<ChatSession> wrapper = new UpdateWrapper<>();
+            wrapper.eq("id", sessionId)
+                    .eq("user_id", userId)
+                    .setSql("version = version + 1")
+                    .set("last_message_preview", preview(normalized))
+                    .set("last_message_at", now)
+                    .set("update_time", now);
+            sessionMapper.update(null, wrapper);
+        } catch (DataAccessException e) {
+            log.error("更新助手消息失败 messageId={}, userId={}", messageId, userId, e);
+            throw new BusinessException("消息更新失败，请稍后重试");
+        }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public MessageVO updateMessage(Long sessionId, Long messageId, MessageUpdateRequest request) {
         Long userId = currentUserId();
         requireOwnedSession(sessionId, userId);

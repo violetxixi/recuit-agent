@@ -53,6 +53,8 @@ export interface MailMessageDetail extends MailMessageItem {
   mailboxEmail?: string | null
   toAddr?: string | null
   body?: string | null
+  /** 附件文件名列表（后端由 attachment_names 拆分） */
+  attachments?: string[] | null
 }
 
 /** 通用分页返回结构（对齐后端 PageResult） */

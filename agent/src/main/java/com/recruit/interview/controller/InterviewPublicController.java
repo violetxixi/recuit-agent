@@ -68,6 +68,10 @@ public class InterviewPublicController {
             extra.append("<p style=\"margin:6px 0\"><b>会议链接：</b><a href=\"").append(url)
                     .append("\" style=\"color:#409EFF;word-break:break-all\">").append(url).append("</a></p>");
         }
+        if (result.getLocation() != null && !result.getLocation().isBlank()) {
+            extra.append("<p style=\"margin:6px 0\"><b>面试地点：</b>")
+                    .append(escape(result.getLocation())).append("</p>");
+        }
         return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\">"
                 + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                 + "<title>" + escape(result.getTitle()) + "</title></head>"

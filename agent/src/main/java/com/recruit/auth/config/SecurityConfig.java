@@ -7,6 +7,7 @@ import com.recruit.common.Result;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -54,12 +55,20 @@ public class SecurityConfig {
 
         http
             .csrf(csrf -> csrf.disable())
+            // 跨域：CORS 预检请求（OPTIONS，不带 Authorization）必须放行，
+            // 否则 SSE/普通接口在浏览器跨域直连时会被鉴权链拦成 401。
+            // withDefaults() 会复用 WebMvcConfig 中注册的跨域规则。
+            .cors(Customizer.withDefaults())
             .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(req -> req
                     .requestMatchers("/auth/**").permitAll()
                     .requestMatchers("/health").permitAll()
                     // 候选人邮件里的确认/拒绝链接：仅凭一次性 token 鉴权，必须匿名可访问
                     .requestMatchers("/interviews/confirm", "/interviews/reject").permitAll()
+                    // 候选人 AI 面试房间：仅凭 token 鉴权，候选人无需登录
+                    .requestMatchers("/interviews/public/ai/**").permitAll()
+                    // 本地 MCP 服务：标准 MCP 客户端不带 JWT，匿名放行（可选 X-MCP-Token 在 Controller 内校验）
+                    .requestMatchers("/mcp", "/mcp/**").permitAll()
                     .anyRequest().authenticated())
             // === 异常处理（和 JwtAuthFilter 风格统一：JSON body + 正确 HTTP 状态码）===
             .exceptionHandling(ex -> ex

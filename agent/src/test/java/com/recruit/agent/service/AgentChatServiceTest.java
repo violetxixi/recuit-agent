@@ -1,13 +1,24 @@
 package com.recruit.agent.service;
 
 import com.recruit.agent.dto.ChatResult;
+import com.recruit.agent.tool.AgentDelegationTools;
 import com.recruit.common.BusinessException;
 import com.recruit.conversation.dto.ConversationCreateRequest;
 import com.recruit.conversation.dto.MessageAppendRequest;
+import com.recruit.conversation.dto.MessageVO;
 import com.recruit.conversation.dto.SessionVO;
 import com.recruit.conversation.service.ConversationService;
+import com.recruit.interview.tool.InterviewTools;
 import com.recruit.mailbox.tool.MailboxTools;
+import com.recruit.mailclassify.tool.MailClassifyTools;
+import com.recruit.personaltool.support.PersonalToolProvider;
+import com.recruit.resume.tool.JobMatchTools;
+import com.recruit.resume.tool.ResumeImportTools;
+import com.recruit.task.tool.TaskTools;
+import com.recruit.memory.service.AgentMemoryService;
+import com.recruit.resume.tool.ResumeTools;
 import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.exception.InternalServerException;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
@@ -22,7 +33,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -40,16 +53,30 @@ class AgentChatServiceTest {
 
     @Mock private ChatModel chatModel;
     @Mock private MailboxTools mailboxTools;
+    @Mock private MailClassifyTools mailClassifyTools;
+    @Mock private ResumeTools resumeTools;
+    @Mock private ResumeImportTools resumeImportTools;
+    @Mock private JobMatchTools jobMatchTools;
+    @Mock private InterviewTools interviewTools;
+    @Mock private TaskTools taskTools;
+    @Mock private AgentDelegationTools delegationTools;
+    @Mock private PersonalToolProvider personalToolProvider;
     @Mock private ConversationService conversationService;
+    @Mock private AgentMemoryService memoryService;
 
     private AgentChatService service;
 
     @BeforeEach
     void setUp() {
-        service = new AgentChatService(mailboxTools, conversationService);
+        service = new AgentChatService(mailboxTools, mailClassifyTools, resumeTools, resumeImportTools,
+                jobMatchTools, interviewTools, taskTools, delegationTools, personalToolProvider,
+                conversationService, memoryService, new AgentIntentRouter(), code -> true, true);
         // 新会话默认返回 id=1；lenient 避免个别用例不走 create 时被判定为多余打桩
         lenient().when(conversationService.create(any(ConversationCreateRequest.class)))
                 .thenReturn(sessionVO(1L));
+        // 占位消息返回 id=100，走"原地更新占位"路径，避免测试里多追加一条助手消息
+        lenient().when(conversationService.appendMessage(anyLong(), any(MessageAppendRequest.class)))
+                .thenReturn(messageVO(100L));
     }
 
     @Test
@@ -77,8 +104,34 @@ class AgentChatServiceTest {
     }
 
     @Test
-    void chat_existingSession_appendsUserAndAssistantMessages() {
+    void chat_gatewayTimeout_persistsFriendlyMessage() {
+        // Cloudflare 524 在 LangChain4j 中映射为 InternalServerException
         when(chatModel.chat(any(ChatRequest.class)))
+                .thenThrow(mock(InternalServerException.class));
+
+        ChatResult result = service.chat(chatModel, "列出最新邮件", null);
+
+        assertThat(result.getReply()).contains("524");
+        ArgumentCaptor<String> content = ArgumentCaptor.forClass(String.class);
+        verify(conversationService).updateAssistantMessage(eq(1L), eq(100L), content.capture());
+        assertThat(content.getValue()).contains("524");
+    }
+
+    @Test
+    void chat_blankModelReply_persistsFallbackMessage() {
+        when(chatModel.chat(any(ChatRequest.class)))
+                .thenReturn(response(AiMessage.from(" ")));
+
+        ChatResult result = service.chat(chatModel, "你好", null);
+
+        assertThat(result.getReply()).contains("未返回内容");
+        ArgumentCaptor<String> content = ArgumentCaptor.forClass(String.class);
+        verify(conversationService).updateAssistantMessage(eq(1L), eq(100L), content.capture());
+        assertThat(content.getValue()).contains("未返回内容");
+    }
+
+    @Test
+    void chat_existingSession_appendsUserAndAssistantMessages() {        when(chatModel.chat(any(ChatRequest.class)))
                 .thenReturn(response(AiMessage.from("这是继续的对话")));
 
         ChatResult result = service.chat(chatModel, "继续聊", 66L);
@@ -108,12 +161,46 @@ class AgentChatServiceTest {
         verify(conversationService, never()).appendMessage(anyLong(), any());
     }
 
+    @Test
+    void chat_injectsMemoryContextAndCapturesRound() {
+        // 记忆检索命中：buildContext 返回非空片段（测试环境没有 SecurityContext，userId 为 null）
+        when(memoryService.buildContext(isNull(), eq(1L), eq("你好")))
+                .thenReturn("【记忆上下文】用户偏好：用中文回答");
+        when(chatModel.chat(any(ChatRequest.class)))
+                .thenReturn(response(AiMessage.from("收到")));
+
+        ChatResult result = service.chat(chatModel, "你好", null);
+
+        assertThat(result.getReply()).isEqualTo("收到");
+        // 本轮完成后必须异步捕获记忆（丢进记忆线程池，不阻塞对话）
+        verify(memoryService).captureAsync(isNull(), eq(1L), eq("你好"), eq("收到"));
+    }
+
+    @Test
+    void chat_memoryFailure_doesNotBreakReply() {
+        // 记忆检索异常必须降级为"无记忆"，不能影响正常回复
+        when(memoryService.buildContext(any(), any(), any()))
+                .thenThrow(new RuntimeException("memory store down"));
+        when(chatModel.chat(any(ChatRequest.class)))
+                .thenReturn(response(AiMessage.from("正常回复")));
+
+        ChatResult result = service.chat(chatModel, "你好", null);
+
+        assertThat(result.getReply()).isEqualTo("正常回复");
+    }
+
     private ChatResponse response(AiMessage message) {
         return ChatResponse.builder().aiMessage(message).build();
     }
 
     private SessionVO sessionVO(Long id) {
         SessionVO vo = new SessionVO();
+        vo.setId(id);
+        return vo;
+    }
+
+    private MessageVO messageVO(Long id) {
+        MessageVO vo = new MessageVO();
         vo.setId(id);
         return vo;
     }
