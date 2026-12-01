@@ -226,12 +226,13 @@ public class InterviewInvitationService {
             throw new BusinessException("候选人简历未识别到邮箱，无法发送面试邀约");
         }
         if (!mailService.isConfigured()) {
-            throw new BusinessException("邮件服务未配置，无法发送面试邀约");
+            log.warn("邮件服务未配置，将以开发模式创建邀约（不实际发送邮件）resumeId={}", resume.getId());
         }
         UserMailbox mailbox = findDefaultMailbox(userId);
-        if (mailbox == null) {
+        if (mailbox == null && mailService.isConfigured()) {
             throw new BusinessException("请先绑定默认邮箱，用于接收面试提醒");
         }
+        String interviewerEmail = mailbox != null ? mailbox.getEmail() : mailService.defaultMailboxEmail();
         if (findByResumeAndJd(resume.getId(), jd.getId()) != null) {
             throw new BusinessException("该候选人已存在该岗位的面试邀约，请勿重复发送");
         }
@@ -245,7 +246,7 @@ public class InterviewInvitationService {
 
         InterviewInvitation invitation;
         try {
-            invitation = createInvitation(userId, match, resume, jd, mailbox.getEmail(),
+            invitation = createInvitation(userId, match, resume, jd, interviewerEmail,
                     slots, mode, location, note, expireAt);
         } catch (DuplicateKeyException e) {
             throw new BusinessException("该候选人已存在该岗位的面试邀约，请勿重复发送");
@@ -486,10 +487,18 @@ public class InterviewInvitationService {
         }
         updateSent(id, now);
         invitation.setInviteSentAt(now);
-        invitation.setLastError(null);
-        logService.record(id, invitation.getUserId(), InterviewOperationLog.ACTION_RESENT,
-                (reinvite ? "已重新发起邀约" : "邀约邮件已重新发送")
-                        + "至 " + maskEmail(invitation.getCandidateEmail()));
+        if (mailService.isConfigured()) {
+            invitation.setLastError(null);
+            logService.record(id, invitation.getUserId(), InterviewOperationLog.ACTION_RESENT,
+                    (reinvite ? "已重新发起邀约" : "邀约邮件已重新发送")
+                            + "至 " + maskEmail(invitation.getCandidateEmail()));
+        } else {
+            String note = "开发模式：SMTP 未配置，邮件未实际发送；配置后可使用重发";
+            updateLastError(id, note, now);
+            invitation.setLastError(note);
+            logService.record(id, invitation.getUserId(), InterviewOperationLog.ACTION_RESENT,
+                    "开发模式：未实际发送邮件（" + maskEmail(invitation.getCandidateEmail()) + "）");
+        }
         return toVO(invitation);
     }
 
@@ -587,6 +596,10 @@ public class InterviewInvitationService {
         if (expireAt != null && expireAt.isBefore(now)) {
             markExpired(invitation);
             return InterviewPublicResult.fail("邀约已过期", "该邀约已超过确认有效期，请联系招聘方重新发送。");
+        }
+
+        if (aiInterviewService.hasIncompleteWrittenTest(invitation.getId())) {
+            return InterviewPublicResult.fail("请先完成笔试", "请先完成笔试，完成后即可确认面试时间。");
         }
 
         List<InterviewSlot> slots = readSlots(invitation);
@@ -701,8 +714,16 @@ public class InterviewInvitationService {
             mailService.sendInvitation(invitation, slots, aiInterviewUrl);
             updateSent(invitation.getId(), now);
             invitation.setInviteSentAt(now);
-            logService.record(invitation.getId(), userId, InterviewOperationLog.ACTION_SENT,
-                    "邀约邮件已发送至 " + maskEmail(invitation.getCandidateEmail()));
+            if (mailService.isConfigured()) {
+                logService.record(invitation.getId(), userId, InterviewOperationLog.ACTION_SENT,
+                        "邀约邮件已发送至 " + maskEmail(invitation.getCandidateEmail()));
+            } else {
+                String devNote = "开发模式：SMTP 未配置，邮件未实际发送；配置后可使用重发";
+                updateLastError(invitation.getId(), devNote, now);
+                invitation.setLastError(devNote);
+                logService.record(invitation.getId(), userId, InterviewOperationLog.ACTION_SENT,
+                        "开发模式：已创建邀约，未实际发送邮件");
+            }
         } catch (Exception e) {
             String message = truncate("邀约邮件发送失败：" + friendlyMessage(e));
             updateLastError(invitation.getId(), message, now);

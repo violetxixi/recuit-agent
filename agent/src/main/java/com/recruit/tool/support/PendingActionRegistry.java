@@ -46,7 +46,8 @@ public class PendingActionRegistry {
      * 是两张不同的卡片；否则确认一次只会执行其中一封，造成静默漏执行。
      */
     public synchronized PendingAction createOrGet(Long userId, Long sessionId, String toolCode,
-                                                  String actionKey, String message, Supplier<String> executor) {
+                                                  String actionKey, String title, String target,
+                                                  String message, Supplier<String> executor) {
         cleanup();
         for (PendingAction action : actions.values()) {
             if (action.userId().equals(userId)
@@ -62,6 +63,8 @@ public class PendingActionRegistry {
                 sessionId,
                 toolCode,
                 actionKey,
+                title,
+                target,
                 message,
                 System.currentTimeMillis() + ttlMs,
                 copySecurityContext(),
@@ -111,7 +114,8 @@ public class PendingActionRegistry {
             if (sessionId != null && !sessionId.equals(action.sessionId())) {
                 continue;
             }
-            views.add(new PendingActionView(action.id(), action.toolCode(), action.message(), action.expireAt()));
+            views.add(new PendingActionView(action.id(), action.toolCode(),
+                    action.title(), action.target(), action.message(), action.expireAt()));
         }
         views.sort(Comparator.comparingLong(PendingActionView::expireAt));
         return views;

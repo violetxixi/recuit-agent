@@ -9,6 +9,7 @@ import com.recruit.conversation.dto.MessageVO;
 import com.recruit.conversation.dto.SessionVO;
 import com.recruit.conversation.service.ConversationService;
 import com.recruit.interview.tool.InterviewTools;
+import com.recruit.llm.tool.ChatAttachmentTools;
 import com.recruit.mailbox.tool.MailboxTools;
 import com.recruit.mailclassify.tool.MailClassifyTools;
 import com.recruit.personaltool.support.PersonalToolProvider;
@@ -56,6 +57,7 @@ class AgentChatServiceTest {
     @Mock private MailClassifyTools mailClassifyTools;
     @Mock private ResumeTools resumeTools;
     @Mock private ResumeImportTools resumeImportTools;
+    @Mock private ChatAttachmentTools chatAttachmentTools;
     @Mock private JobMatchTools jobMatchTools;
     @Mock private InterviewTools interviewTools;
     @Mock private TaskTools taskTools;
@@ -69,7 +71,7 @@ class AgentChatServiceTest {
     @BeforeEach
     void setUp() {
         service = new AgentChatService(mailboxTools, mailClassifyTools, resumeTools, resumeImportTools,
-                jobMatchTools, interviewTools, taskTools, delegationTools, personalToolProvider,
+                chatAttachmentTools, jobMatchTools, interviewTools, taskTools, delegationTools, personalToolProvider,
                 conversationService, memoryService, new AgentIntentRouter(), code -> true, true);
         // 新会话默认返回 id=1；lenient 避免个别用例不走 create 时被判定为多余打桩
         lenient().when(conversationService.create(any(ConversationCreateRequest.class)))

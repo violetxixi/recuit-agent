@@ -23,7 +23,7 @@ class InterviewMailServiceTest {
         // SMTP 相关的 ObjectProvider 不参与 buildIcs，用 mock 占位即可
         @SuppressWarnings("unchecked")
         ObjectProvider<JavaMailSender> provider = mock(ObjectProvider.class);
-        return new InterviewMailService(provider, new EmailProperties(), properties, "");
+        return new InterviewMailService(provider, new EmailProperties(), properties, "", "", "");
     }
 
     @Test

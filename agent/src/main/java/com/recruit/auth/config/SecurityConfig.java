@@ -61,6 +61,10 @@ public class SecurityConfig {
             .cors(Customizer.withDefaults())
             .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(req -> req
+                    // SSE 等异步请求完成后，容器会再次分发（ASYNC/ERROR dispatch），此时线程上没有 JWT 上下文。
+                    // 若对全部 dispatcher 都做鉴权，会在响应已提交后抛 AccessDenied，打断 SseEmitter 的正常 complete，
+                    // 前端读不到流结束（表现为发送按钮一直禁用、只能刷新页面）。只对原始 REQUEST 分发鉴权即可。
+                    .shouldFilterAllDispatcherTypes(false)
                     .requestMatchers("/auth/**").permitAll()
                     .requestMatchers("/health").permitAll()
                     // 候选人邮件里的确认/拒绝链接：仅凭一次性 token 鉴权，必须匿名可访问

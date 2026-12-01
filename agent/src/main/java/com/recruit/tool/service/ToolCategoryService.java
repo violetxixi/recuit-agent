@@ -186,6 +186,10 @@ public class ToolCategoryService {
         tool.setDescription(request.getDescription());
         tool.setEnabled(toEnabled(request.getEnabled()));
         tool.setSort(request.getSort() == null ? 0 : request.getSort());
+        tool.setRiskLevel(normalizeRiskLevel(request.getRiskLevel()));
+        tool.setWriteOperation(toFlag(request.getWriteOperation(), false));
+        tool.setNeedConfirm(toFlag(request.getNeedConfirm(), false));
+        tool.setTimeoutMs(request.getTimeoutMs() == null ? 10000 : request.getTimeoutMs());
         tool.setCreateTime(now);
         tool.setUpdateTime(now);
         toolMapper.insert(tool);
@@ -208,6 +212,18 @@ public class ToolCategoryService {
         }
         if (request.getSort() != null) {
             tool.setSort(request.getSort());
+        }
+        if (request.getRiskLevel() != null && !request.getRiskLevel().isBlank()) {
+            tool.setRiskLevel(normalizeRiskLevel(request.getRiskLevel()));
+        }
+        if (request.getWriteOperation() != null) {
+            tool.setWriteOperation(toFlag(request.getWriteOperation(), false));
+        }
+        if (request.getNeedConfirm() != null) {
+            tool.setNeedConfirm(toFlag(request.getNeedConfirm(), false));
+        }
+        if (request.getTimeoutMs() != null) {
+            tool.setTimeoutMs(request.getTimeoutMs());
         }
         tool.setUpdateTime(LocalDateTime.now());
         toolMapper.updateById(tool);
@@ -339,10 +355,23 @@ public class ToolCategoryService {
         view.setDescription(tool.getDescription());
         view.setEnabled(tool.getEnabled());
         view.setSort(tool.getSort());
+        view.setRiskLevel(tool.getRiskLevel());
+        view.setWriteOperation(tool.getWriteOperation());
+        view.setNeedConfirm(tool.getNeedConfirm());
+        view.setTimeoutMs(tool.getTimeoutMs());
         return view;
     }
 
     private Integer toEnabled(Boolean enabled) {
         return Boolean.FALSE.equals(enabled) ? 0 : 1;
+    }
+
+    private String normalizeRiskLevel(String riskLevel) {
+        return riskLevel == null || riskLevel.isBlank() ? "L0" : riskLevel.trim().toUpperCase();
+    }
+
+    private Integer toFlag(Boolean value, boolean defaultValue) {
+        boolean flag = value == null ? defaultValue : value;
+        return flag ? 1 : 0;
     }
 }

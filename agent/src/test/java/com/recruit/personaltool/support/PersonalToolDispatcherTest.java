@@ -101,17 +101,18 @@ class PersonalToolDispatcherTest {
         tool.setNeedConfirm(1);
         when(registry.findEnabled(7L, "greet")).thenReturn(tool);
         PendingAction action = new PendingAction("pending-1", 7L, null, "greet", "key",
-                "请确认", Long.MAX_VALUE, SecurityContextHolder.createEmptyContext(), null,
+                "个人工具：问候", "工具编码：greet", "请确认", Long.MAX_VALUE,
+                SecurityContextHolder.createEmptyContext(), null,
                 () -> "{\"success\":true}");
         when(pendingActionRegistry.createOrGet(eq(7L), any(), eq("greet"), anyString(),
-                anyString(), any())).thenReturn(action);
+                anyString(), anyString(), anyString(), any())).thenReturn(action);
 
         Map<String, Object> body = parse(dispatcher.execute(7L, "greet", "{}"));
 
         assertThat(body.get("code")).isEqualTo("NEED_CONFIRM");
         assertThat(body.get("pendingActionId")).isEqualTo("pending-1");
         verify(pendingActionRegistry).createOrGet(eq(7L), any(), eq("greet"), anyString(),
-                anyString(), any());
+                anyString(), anyString(), anyString(), any());
     }
 
     @Test

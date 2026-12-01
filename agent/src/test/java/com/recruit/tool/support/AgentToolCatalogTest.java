@@ -16,7 +16,7 @@ class AgentToolCatalogTest {
 
     @Test
     void catalog_containsAllKnownTools() {
-        assertThat(AgentToolCatalog.codes()).hasSize(25);
+        assertThat(AgentToolCatalog.codes()).hasSize(30);
     }
 
     @Test
@@ -25,7 +25,8 @@ class AgentToolCatalogTest {
                 "markMailRead", "markMailUnread",
                 "classifyMail", "reviewMailClassification",
                 "reparseResume", "updateResumeFields",
-                "importResumeFromMail");
+                "importResumeFromMail",
+                "runResumeMatch", "sendInterviewInvitation");
     }
 
     @Test

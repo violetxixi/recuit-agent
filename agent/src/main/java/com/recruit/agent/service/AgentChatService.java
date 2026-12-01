@@ -3,10 +3,12 @@ package com.recruit.agent.service;
 import com.recruit.agent.dto.ChatResult;
 import com.recruit.agent.tool.AgentDelegationTools;
 import com.recruit.auth.CurrentUserHolder;
+import com.recruit.common.BusinessException;
 import com.recruit.conversation.dto.ConversationCreateRequest;
 import com.recruit.conversation.dto.MessageAppendRequest;
 import com.recruit.conversation.dto.MessageVO;
 import com.recruit.conversation.service.ConversationService;
+import com.recruit.llm.tool.ChatAttachmentTools;
 import com.recruit.llm.stream.ChatStreamSink;
 import com.recruit.interview.tool.InterviewTools;
 import com.recruit.memory.service.AgentMemoryService;
@@ -108,6 +110,8 @@ public class AgentChatService {
     private final ResumeTools resumeTools;
     /** 邮件附件简历入库工具（P2-3） */
     private final ResumeImportTools resumeImportTools;
+    /** 聊天附件读取工具：列表 + 按需分段读取上传附件文本 */
+    private final ChatAttachmentTools chatAttachmentTools;
     /** 岗位/匹配只读工具（P0：A4 只读） */
     private final JobMatchTools jobMatchTools;
     /** 面试邀约只读工具（P0：A4 只读） */
@@ -168,6 +172,7 @@ public class AgentChatService {
                             MailClassifyTools mailClassifyTools,
                             ResumeTools resumeTools,
                             ResumeImportTools resumeImportTools,
+                            ChatAttachmentTools chatAttachmentTools,
                             JobMatchTools jobMatchTools,
                             InterviewTools interviewTools,
                             TaskTools taskTools,
@@ -182,6 +187,7 @@ public class AgentChatService {
         this.mailClassifyTools = mailClassifyTools;
         this.resumeTools = resumeTools;
         this.resumeImportTools = resumeImportTools;
+        this.chatAttachmentTools = chatAttachmentTools;
         this.jobMatchTools = jobMatchTools;
         this.interviewTools = interviewTools;
         this.taskTools = taskTools;
@@ -203,19 +209,32 @@ public class AgentChatService {
      * @return 会话 id（未落库时为 null）+ 模型最终回复
      */
     public ChatResult chat(ChatModel model, String prompt, Long sessionId) {
-        Prepared prepared = prepare(prompt, sessionId);
+        return chat(model, prompt, prompt, sessionId);
+    }
+
+    /**
+     * 带附件上下文的同步对话。
+     * <p>
+     * 两个提示词分离：
+     * <ul>
+     *   <li>displayPrompt：用户可见/落库内容（含「[附件：xxx]」标记），用于会话标题、历史记录、轨迹与记忆；</li>
+     *   <li>effectivePrompt：实际发给模型的内容（附件正文 + 用户问题），不落库，避免历史记录被长文本污染。</li>
+     * </ul>
+     */
+    public ChatResult chat(ChatModel model, String displayPrompt, String effectivePrompt, Long sessionId) {
+        Prepared prepared = prepare(displayPrompt, sessionId);
         Long activeSessionId = prepared.sessionId();
         Long placeholderId = prepared.placeholderId();
         boolean persisted = prepared.persisted();
 
         // 生成前注入记忆上下文（落库的仍是用户原始输入，不包含记忆片段）
-        String effectivePrompt = withMemory(prompt, activeSessionId);
+        String promptWithMemory = withMemory(effectivePrompt, activeSessionId);
         String reply;
         Long userId = CurrentUserHolder.getUserId();
         // 记录本轮用户输入 + 会话 id：工具执行器据此把"用户问题 + 实际调用工具"写入评测/轨迹日志
-        AgentQueryContext.set(userId, activeSessionId, prompt, null);
+        AgentQueryContext.set(userId, activeSessionId, displayPrompt, null);
         try {
-            reply = runAgent(model, effectivePrompt, prompt, userId);
+            reply = runAgent(model, promptWithMemory, effectivePrompt, userId);
         } catch (RuntimeException e) {
             // 未预期异常也要落一条助手消息：否则刷新后该轮只剩用户消息，看起来像"后端没回复"
             if (persisted) {
@@ -234,7 +253,7 @@ public class AgentChatService {
             replaceOrAppend(activeSessionId, placeholderId, reply);
         }
         // 本轮交互完成：异步捕获记忆（失败不影响对话）
-        captureMemory(activeSessionId, prompt, reply);
+        captureMemory(activeSessionId, displayPrompt, reply);
         return new ChatResult(activeSessionId, reply);
     }
 
@@ -249,7 +268,15 @@ public class AgentChatService {
      * </ul>
      */
     public ChatResult chatStream(StreamingChatModel model, String prompt, Long sessionId, ChatStreamSink sink) {
-        Prepared prepared = prepare(prompt, sessionId);
+        return chatStream(model, prompt, prompt, sessionId, sink);
+    }
+
+    /**
+     * 带附件上下文的流式对话：displayPrompt 落库展示（含附件名），effectivePrompt 发给模型（含附件正文）。
+     */
+    public ChatResult chatStream(StreamingChatModel model, String displayPrompt, String effectivePrompt,
+                                 Long sessionId, ChatStreamSink sink) {
+        Prepared prepared = prepare(displayPrompt, sessionId);
         Long activeSessionId = prepared.sessionId();
         Long placeholderId = prepared.placeholderId();
         boolean persisted = prepared.persisted();
@@ -258,7 +285,7 @@ public class AgentChatService {
         sink.meta(activeSessionId);
 
         // 生成前注入记忆上下文（与同步链路一致，落库内容仍是原始输入）
-        String effectivePrompt = withMemory(prompt, activeSessionId);
+        String promptWithMemory = withMemory(effectivePrompt, activeSessionId);
 
         // 用线程安全的 StringBuffer：模型回调线程持续 append，超时兜底路径下执行线程可能并发读取
         StringBuffer full = new StringBuffer();
@@ -271,7 +298,7 @@ public class AgentChatService {
             log.warn("流式对话缺少登录用户上下文，工具将按未登录身份执行，sessionId={}", activeSessionId);
         }
         // 流式链路同样记录本轮输入 + 会话 id，并把工具事件实时推给 SSE
-        AgentQueryContext.set(userId, activeSessionId, prompt, new ToolCallListener() {
+        AgentQueryContext.set(userId, activeSessionId, displayPrompt, new ToolCallListener() {
             @Override
             public void onToolStart(String toolCode) {
                 sink.toolStart(toolCode);
@@ -283,13 +310,14 @@ public class AgentChatService {
             }
 
             @Override
-            public void onConfirmRequired(String pendingActionId, String toolCode, String message) {
-                sink.confirmRequired(pendingActionId, toolCode, message);
+            public void onConfirmRequired(String pendingActionId, String toolCode, String title,
+                                          String target, String message) {
+                sink.confirmRequired(pendingActionId, toolCode, title, target, message);
             }
         });
         try {
             try {
-                TokenStream stream = streamingAssistantOf(model, prompt, userId).chat(effectivePrompt);
+                TokenStream stream = streamingAssistantOf(model, effectivePrompt, userId).chat(promptWithMemory);
                 stream.onPartialResponse(text -> {
                             if (text == null || text.isEmpty() || sink.cancelled()) {
                                 return;
@@ -341,7 +369,7 @@ public class AgentChatService {
                 replaceOrAppend(activeSessionId, placeholderId, stopped);
             }
             // 用户主动停止也视为完成一轮交互：捕获已生成的部分内容
-            captureMemory(activeSessionId, prompt, partial);
+            captureMemory(activeSessionId, displayPrompt, partial);
             return new ChatResult(activeSessionId, stopped);
         }
 
@@ -363,7 +391,7 @@ public class AgentChatService {
             replaceOrAppend(activeSessionId, placeholderId, reply);
         }
         // 本轮交互完成：异步捕获记忆（失败/队列满均不影响对话返回）
-        captureMemory(activeSessionId, prompt, reply);
+        captureMemory(activeSessionId, displayPrompt, reply);
         sink.done(activeSessionId, reply);
         return new ChatResult(activeSessionId, reply);
     }
@@ -409,29 +437,44 @@ public class AgentChatService {
         boolean persisted;
         if (sessionId == null) {
             // 新会话：创建会话并写入用户消息；数据库不可用时降级，不阻断对话
-            activeSessionId = null;
-            persisted = false;
-            try {
-                ConversationCreateRequest create = new ConversationCreateRequest();
-                create.setTitle(titleFrom(prompt));
-                create.setContent(prompt);
-                activeSessionId = conversationService.create(create).getId();
-                persisted = true;
-            } catch (RuntimeException e) {
-                log.warn("新建会话失败，本次对话不落库: {}", e.getMessage());
-            }
+            activeSessionId = createSessionSafely(prompt);
+            persisted = activeSessionId != null;
         } else {
-            // 指定会话：不存在/非本人属于客户端错误，直接抛出，不做降级
+            // 指定会话：本人会话但已被删除（历史清理/并发删除）时自动降级为新会话，
+            // 避免前端一直持有失效 sessionId 导致后续消息全部发送失败；越权等错误仍直接抛出
             MessageAppendRequest userMessage = new MessageAppendRequest();
             userMessage.setRole("USER");
             userMessage.setContent(prompt);
-            conversationService.appendMessage(sessionId, userMessage);
-            activeSessionId = sessionId;
-            persisted = true;
+            try {
+                conversationService.appendMessage(sessionId, userMessage);
+                activeSessionId = sessionId;
+                persisted = true;
+            } catch (BusinessException e) {
+                String message = e.getMessage() == null ? "" : e.getMessage();
+                if (!message.startsWith("会话不存在")) {
+                    throw e;
+                }
+                log.warn("会话 {} 已不存在，自动新建会话继续对话", sessionId);
+                activeSessionId = createSessionSafely(prompt);
+                persisted = activeSessionId != null;
+            }
         }
         // 先落一条"正在生成"占位消息：刷新/断线后历史记录不会缺这一轮助手消息
         Long placeholderId = persisted ? appendPending(activeSessionId) : null;
         return new Prepared(activeSessionId, placeholderId, persisted);
+    }
+
+    /** 新建会话；失败时降级为本次不落库，返回 null，不阻断对话 */
+    private Long createSessionSafely(String prompt) {
+        try {
+            ConversationCreateRequest create = new ConversationCreateRequest();
+            create.setTitle(titleFrom(prompt));
+            create.setContent(prompt);
+            return conversationService.create(create).getId();
+        } catch (RuntimeException e) {
+            log.warn("新建会话失败，本次对话不落库: {}", e.getMessage());
+            return null;
+        }
     }
 
     /** 流式异常 → 可展示文案（不泄露底层地址/密钥等细节） */
@@ -572,6 +615,8 @@ public class AgentChatService {
         if (all || domains.contains(Domain.RESUME)) {
             addIfEnabled(beans, Domain.RESUME, resumeTools);
             addIfEnabled(beans, Domain.RESUME, resumeImportTools);
+            // 附件读取与简历同域：用户提到"附件/文档"时通常就在简历域，需要能按需读取正文
+            addIfEnabled(beans, Domain.RESUME, chatAttachmentTools);
         }
         if (all || domains.contains(Domain.RECRUIT_FLOW)) {
             addIfEnabled(beans, Domain.RECRUIT_FLOW, jobMatchTools);

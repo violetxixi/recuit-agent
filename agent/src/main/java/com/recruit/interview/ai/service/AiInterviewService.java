@@ -215,10 +215,17 @@ public class AiInterviewService {
     }
 
     /**
+     * 是否存在尚未完成的笔试场次（不存在场次时返回 false，兼容未启用笔试的旧邀约）。
+     */
+    public boolean hasIncompleteWrittenTest(Long invitationId) {
+        AiInterview existing = findByInvitation(invitationId);
+        return existing != null && !AiInterview.STATUS_COMPLETED.equals(existing.getStatus());
+    }
+
+    /**
      * 查询指定邀约的 AI 面试场次详情（含问答与报告）；尚未创建时返回 null。
      */
-    public AiInterviewVO detail(Long invitationId) {
-        Long userId = currentUserId();
+    public AiInterviewVO detail(Long invitationId) {        Long userId = currentUserId();
         requireOwnedInvitation(invitationId, userId);
         AiInterview existing = findByInvitation(invitationId);
         if (existing == null) {

@@ -33,7 +33,8 @@ public interface ChatStreamSink {
     }
 
     /** 写操作需要在界面上弹出确认卡片 */
-    default void confirmRequired(String pendingActionId, String toolCode, String message) {
+    default void confirmRequired(String pendingActionId, String toolCode, String title,
+                                 String target, String message) {
     }
 
     /**

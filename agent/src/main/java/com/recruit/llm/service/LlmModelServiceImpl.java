@@ -67,11 +67,14 @@ public class LlmModelServiceImpl implements LlmModelService {
      * （Spring Boot 3 默认禁止循环引用）。延迟到首次对话时再解析，启动即不再成环。
      */
     private final AgentChatService agentChatService;
+    /** 聊天附件：抽取文本并注入模型上下文 */
+    private final ChatAttachmentService chatAttachmentService;
 
     public LlmModelServiceImpl(LlmModelConfigMapper mapper, UserActiveModelMapper userActiveMapper,
                                AesEncryptor encryptor, LlmClient client,
                                ChatModelFactory modelFactory, SysCategoryMapper categoryMapper,
-                               @Lazy AgentChatService agentChatService) {
+                               @Lazy AgentChatService agentChatService,
+                               ChatAttachmentService chatAttachmentService) {
         this.mapper = mapper;
         this.userActiveMapper = userActiveMapper;
         this.encryptor = encryptor;
@@ -79,6 +82,7 @@ public class LlmModelServiceImpl implements LlmModelService {
         this.modelFactory = modelFactory;
         this.categoryMapper = categoryMapper;
         this.agentChatService = agentChatService;
+        this.chatAttachmentService = chatAttachmentService;
     }
 
     // ==================== 查询类（全部做可见性过滤/校验） ====================
@@ -258,8 +262,14 @@ public class LlmModelServiceImpl implements LlmModelService {
         }
         ChatModel model = modelFactory.build(current);
         log.info("调用模型对话 userId={}, modelId={}, sessionId={}", me, current.getModelId(), request.getSessionId());
+        // 附件：displayPrompt 落库展示文件名，effectivePrompt 注入附件正文只发给模型
+        ChatAttachmentService.AttachmentContext attachment = chatAttachmentService.buildContext(request.getAttachmentIds());
+        String displayPrompt = request.getPrompt() + attachment.displaySuffix();
+        String effectivePrompt = attachment.count() > 0
+                ? attachment.effectivePrefix() + request.getPrompt()
+                : request.getPrompt();
         // 走 Agent 编排：工具调用 + 对话落库（用户消息 + 助手回复）
-        ChatResult result = agentChatService.chat(model, request.getPrompt(), request.getSessionId());
+        ChatResult result = agentChatService.chat(model, displayPrompt, effectivePrompt, request.getSessionId());
         return new LlmChatResponse(result.getSessionId(), result.getReply());
     }
 
@@ -273,7 +283,13 @@ public class LlmModelServiceImpl implements LlmModelService {
         }
         StreamingChatModel model = modelFactory.buildStreaming(current);
         log.info("流式调用模型 userId={}, modelId={}, sessionId={}", me, current.getModelId(), request.getSessionId());
-        agentChatService.chatStream(model, request.getPrompt(), request.getSessionId(), sink);
+        // 附件处理与同步链路一致
+        ChatAttachmentService.AttachmentContext attachment = chatAttachmentService.buildContext(request.getAttachmentIds());
+        String displayPrompt = request.getPrompt() + attachment.displaySuffix();
+        String effectivePrompt = attachment.count() > 0
+                ? attachment.effectivePrefix() + request.getPrompt()
+                : request.getPrompt();
+        agentChatService.chatStream(model, displayPrompt, effectivePrompt, request.getSessionId(), sink);
     }
 
     @Override

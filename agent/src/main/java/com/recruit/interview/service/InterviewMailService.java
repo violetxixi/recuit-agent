@@ -50,21 +50,36 @@ public class InterviewMailService {
     private final ObjectProvider<JavaMailSender> senderProvider;
     private final EmailProperties emailProperties;
     private final InterviewProperties properties;
+    private final String mailHost;
     private final String mailUsername;
+    private final String mailPassword;
 
     public InterviewMailService(ObjectProvider<JavaMailSender> senderProvider,
                                 EmailProperties emailProperties,
                                 InterviewProperties properties,
-                                @Value("${spring.mail.username:}") String mailUsername) {
+                                @Value("${spring.mail.host:}") String mailHost,
+                                @Value("${spring.mail.username:}") String mailUsername,
+                                @Value("${spring.mail.password:}") String mailPassword) {
         this.senderProvider = senderProvider;
         this.emailProperties = emailProperties;
         this.properties = properties;
+        this.mailHost = mailHost;
         this.mailUsername = mailUsername;
+        this.mailPassword = mailPassword;
     }
 
-    /** SMTP 是否已配置完整 */
+    /** SMTP 是否已配置完整（host + 密码 + 发件人） */
     public boolean isConfigured() {
-        return senderProvider.getIfAvailable() != null && !resolveFrom().isBlank();
+        return senderProvider.getIfAvailable() != null
+                && mailHost != null && !mailHost.isBlank()
+                && mailPassword != null && !mailPassword.isBlank()
+                && !resolveFrom().isBlank();
+    }
+
+    /** 开发模式下的默认发件/面试官邮箱；未配置时回退本地占位地址 */
+    public String defaultMailboxEmail() {
+        String from = resolveFrom();
+        return from == null || from.isBlank() ? "dev@localhost" : from;
     }
 
     /**
@@ -88,6 +103,11 @@ public class InterviewMailService {
      */
     public void sendInvitation(InterviewInvitation invitation, List<InterviewSlot> slots,
                                String aiInterviewUrl) throws MessagingException {
+        if (!isConfigured()) {
+            log.warn("开发模式：SMTP 未配置，跳过面试邀约邮件 invitationId={}, to={}",
+                    invitation.getId(), maskEmail(invitation.getCandidateEmail()));
+            return;
+        }
         MimeMessage message = createMessage(invitation, invitation.getCandidateEmail());
         MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
         helper.setSubject("【面试邀约】" + safe(invitation.getJdTitle(), "招聘岗位")
@@ -238,15 +258,15 @@ public class InterviewMailService {
             html.append("<p><a href=\"").append(escape(meetingUrl)).append("\" style=\"color:#409EFF\">")
                     .append(escape(meetingUrl)).append("</a></p>");
         }
-        // AI 面试链接：由邀约发起流程自动创建场次后传入；生成失败时为空，此处整段跳过
+        // 笔试链接：由邀约发起流程自动创建场次后传入；生成失败时为空，此处整段跳过
         if (aiInterviewUrl != null && !aiInterviewUrl.isBlank()) {
             String aiUrl = escape(aiInterviewUrl);
-            html.append("<h3 style=\"margin:20px 0 8px\">AI 在线初面（建议提前完成）</h3>");
-            html.append("<p>AI 面试官会结合岗位要求与您的简历进行多轮文字提问，完成后自动生成能力评估供招聘方参考，")
-                    .append("预计 10 分钟左右。确认面试时间前即可先完成。</p>");
+            html.append("<h3 style=\"margin:20px 0 8px\">在线笔试（面试前必做）</h3>");
+            html.append("<p>笔试会结合岗位要求与您的简历进行多轮文字提问，完成后自动生成能力评估供招聘方参考，")
+                    .append("预计 10 分钟左右。请在确认面试时间前完成笔试。</p>");
             html.append("<p><a href=\"").append(aiUrl)
                     .append("\" style=\"display:inline-block;background:#67C23A;color:#fff;text-decoration:none;")
-                    .append("padding:8px 20px;border-radius:4px\">进入 AI 面试</a></p>");
+                    .append("padding:8px 20px;border-radius:4px\">进入笔试</a></p>");
             html.append("<p style=\"color:#909399;font-size:12px\">该链接无需登录即可访问，请在有效期内完成；")
                     .append("如已开始，可继续作答剩余问题。</p>");
         }

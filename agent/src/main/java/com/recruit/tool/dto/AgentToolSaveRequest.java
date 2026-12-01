@@ -1,5 +1,7 @@
 package com.recruit.tool.dto;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -32,6 +34,21 @@ public class AgentToolSaveRequest {
 
     private Integer sort;
 
+    /** 风险级别：L0 只读 / L1 低风险写 / L2 需确认写 / L3 极高风险 */
+    @Pattern(regexp = "^L[0-3]$", message = "风险级别必须为 L0/L1/L2/L3")
+    private String riskLevel;
+
+    /** true=写操作，false=只读；为空默认只读 */
+    private Boolean writeOperation;
+
+    /** true=调用前需用户确认；为空默认不需要 */
+    private Boolean needConfirm;
+
+    /** 默认超时（毫秒），为空默认 10000 */
+    @Min(value = 500, message = "超时不能小于 500ms")
+    @Max(value = 600000, message = "超时不能超过 600000ms")
+    private Integer timeoutMs;
+
     public String getToolCode() { return toolCode; }
     public void setToolCode(String toolCode) { this.toolCode = toolCode; }
 
@@ -49,4 +66,16 @@ public class AgentToolSaveRequest {
 
     public Integer getSort() { return sort; }
     public void setSort(Integer sort) { this.sort = sort; }
+
+    public String getRiskLevel() { return riskLevel; }
+    public void setRiskLevel(String riskLevel) { this.riskLevel = riskLevel; }
+
+    public Boolean getWriteOperation() { return writeOperation; }
+    public void setWriteOperation(Boolean writeOperation) { this.writeOperation = writeOperation; }
+
+    public Boolean getNeedConfirm() { return needConfirm; }
+    public void setNeedConfirm(Boolean needConfirm) { this.needConfirm = needConfirm; }
+
+    public Integer getTimeoutMs() { return timeoutMs; }
+    public void setTimeoutMs(Integer timeoutMs) { this.timeoutMs = timeoutMs; }
 }

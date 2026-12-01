@@ -30,7 +30,7 @@ public final class AgentToolCatalog {
         MAIL,
         /** 本地已同步邮件、邮箱概览、简历分类 */
         CLASSIFY,
-        /** 简历查询、解析、修正、附件入库 */
+        /** 简历查询、解析、修正、附件入库、聊天附件读取 */
         RESUME,
         /** 岗位、匹配结果、面试邀约（只读） */
         RECRUIT_FLOW,
@@ -81,6 +81,9 @@ public final class AgentToolCatalog {
             new ToolMeta("updateResumeFields", Domain.RESUME, "L2", true, true, 15),
             new ToolMeta("importResumeFromMail", Domain.RESUME, "L1", true, true, 120),
             new ToolMeta("analyzeResume", Domain.RESUME, "L0", false, false, 10),
+            // 聊天附件：上传文本的列表与按需分段读取（只读，无副作用）
+            new ToolMeta("listChatAttachments", Domain.RESUME, "L0", false, false, 10),
+            new ToolMeta("readChatAttachment", Domain.RESUME, "L0", false, false, 10),
             // ---------- 招聘流程域（查询 + 执行） ----------
             new ToolMeta("listJobs", Domain.RECRUIT_FLOW, "L0", false, false, 10),
             new ToolMeta("listMatchResults", Domain.RECRUIT_FLOW, "L0", false, false, 10),

@@ -2,6 +2,7 @@ package com.recruit.tool.support;
 
 import com.recruit.agent.tool.AgentDelegationTools;
 import com.recruit.interview.tool.InterviewTools;
+import com.recruit.llm.tool.ChatAttachmentTools;
 import com.recruit.mailbox.tool.MailboxTools;
 import com.recruit.mailclassify.tool.MailClassifyTools;
 import com.recruit.resume.tool.JobMatchTools;
@@ -51,6 +52,7 @@ public class AgentToolMetadataChecker implements ApplicationRunner {
             MailClassifyTools.class,
             ResumeTools.class,
             ResumeImportTools.class,
+            ChatAttachmentTools.class,
             JobMatchTools.class,
             InterviewTools.class,
             TaskTools.class,

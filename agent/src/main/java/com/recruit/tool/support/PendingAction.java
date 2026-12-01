@@ -16,6 +16,8 @@ import java.util.function.Supplier;
  * @param sessionId       所属会话，用于页面刷新后按会话恢复卡片
  * @param toolCode        工具编码
  * @param actionKey       动作参数签名：同一工具的不同参数必须生成不同卡片，避免"标记第 1 封已读"被复用到第 2 封
+ * @param title           动作标题（用户可读，如"重新解析简历"）
+ * @param target          操作目标（用户可读，如"简历 ID：1"）
  * @param message         给用户看的确认说明
  * @param expireAt        过期时间（epoch millis）
  * @param securityContext 发起时的登录上下文，确认执行时恢复
@@ -27,6 +29,8 @@ public record PendingAction(String id,
                             Long sessionId,
                             String toolCode,
                             String actionKey,
+                            String title,
+                            String target,
                             String message,
                             long expireAt,
                             SecurityContext securityContext,

@@ -30,3 +30,6 @@ Thumbs.db
 
 # ===== 截图等临时资源 =====
 .screenshots/
+
+# ===== 本地嵌套构建/运行产物（仅包含 target 与运行期数据） =====
+/recruit-agent/

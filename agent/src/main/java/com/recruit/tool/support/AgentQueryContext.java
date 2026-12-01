@@ -130,13 +130,14 @@ public final class AgentQueryContext {
     }
 
     /** 写操作需要确认事件 */
-    public static void notifyConfirmRequired(String pendingActionId, String toolCode, String message) {
+    public static void notifyConfirmRequired(String pendingActionId, String toolCode, String title,
+                                             String target, String message) {
         ToolCallListener listener = getListener();
         if (listener == null) {
             return;
         }
         try {
-            listener.onConfirmRequired(pendingActionId, toolCode, message);
+            listener.onConfirmRequired(pendingActionId, toolCode, title, target, message);
         } catch (RuntimeException ignore) {
             // 同上
         }

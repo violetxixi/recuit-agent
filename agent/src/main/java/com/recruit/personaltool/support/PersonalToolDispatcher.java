@@ -168,17 +168,21 @@ public class PersonalToolDispatcher {
     /** 写操作确认：登记待确认动作并返回 NEED_CONFIRM，不执行真实调用 */
     private String requireConfirm(Long userId, PersonalTool tool, Map<String, Object> args) {
         String actionKey = tool.getToolCode() + ":" + sha256(toJson(args));
-        String message = "个人工具「" + tool.getToolName() + "」会执行写操作，请确认后调用";
+        String title = "个人工具：" + tool.getToolName();
+        String target = "工具编码：" + tool.getToolCode();
+        String message = "该操作会执行外部写调用，请点击「确认执行」后生效";
         try {
             PendingAction action = pendingActionRegistry.createOrGet(
                     userId, AgentQueryContext.getSessionId(), tool.getToolCode(), actionKey,
-                    message, () -> doExecute(userId, tool, args));
-            AgentQueryContext.notifyConfirmRequired(action.id(), tool.getToolCode(), message);
+                    title, target, message, () -> doExecute(userId, tool, args));
+            AgentQueryContext.notifyConfirmRequired(action.id(), tool.getToolCode(), title, target, message);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("success", false);
             body.put("code", "NEED_CONFIRM");
             body.put("pendingActionId", action.id());
             body.put("tool", tool.getToolCode());
+            body.put("title", title);
+            body.put("target", target);
             body.put("message", message);
             return toJson(body);
         } catch (RuntimeException e) {

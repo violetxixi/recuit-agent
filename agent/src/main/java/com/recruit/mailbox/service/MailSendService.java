@@ -29,21 +29,25 @@ public class MailSendService {
     private final EmailProperties properties;
     private final String mailHost;
     private final String mailUsername;
+    private final String mailPassword;
 
     public MailSendService(ObjectProvider<JavaMailSender> senderProvider,
                            EmailProperties properties,
                            @Value("${spring.mail.host:}") String mailHost,
-                           @Value("${spring.mail.username:}") String mailUsername) {
+                           @Value("${spring.mail.username:}") String mailUsername,
+                           @Value("${spring.mail.password:}") String mailPassword) {
         this.senderProvider = senderProvider;
         this.properties = properties;
         this.mailHost = mailHost;
         this.mailUsername = mailUsername;
+        this.mailPassword = mailPassword;
     }
 
-    /** SMTP 是否已配置完整（有 JavaMailSender + host + 发件人地址） */
+    /** SMTP 是否已配置完整（有 JavaMailSender + host + 密码 + 发件人地址） */
     public boolean isConfigured() {
         return senderProvider.getIfAvailable() != null
                 && mailHost != null && !mailHost.isBlank()
+                && mailPassword != null && !mailPassword.isBlank()
                 && !resolveFrom().isBlank();
     }
 

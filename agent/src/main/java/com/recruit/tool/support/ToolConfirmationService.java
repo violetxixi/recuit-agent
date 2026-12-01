@@ -32,7 +32,20 @@ public class ToolConfirmationService {
 
     private static final Logger log = LoggerFactory.getLogger(ToolConfirmationService.class);
 
-    private static final String CONFIRM_MESSAGE = "该操作会修改数据，请点击确认卡片后执行";
+    private static final String CONFIRM_MESSAGE = "该操作会修改数据，请点击「确认执行」后生效";
+
+    /** 写工具编码 → 用户可读标题；未收录的工具回退显示工具编码 */
+    private static final Map<String, String> TOOL_TITLES = Map.ofEntries(
+            Map.entry("markMailRead", "标记邮件已读"),
+            Map.entry("markMailUnread", "标记邮件未读"),
+            Map.entry("classifyMail", "邮件简历分类"),
+            Map.entry("reviewMailClassification", "人工审核邮件分类"),
+            Map.entry("reparseResume", "重新解析简历"),
+            Map.entry("updateResumeFields", "修正简历字段"),
+            Map.entry("importResumeFromMail", "从邮件导入简历"),
+            Map.entry("runResumeMatch", "发起简历-岗位匹配"),
+            Map.entry("sendInterviewInvitation", "发送面试邀约")
+    );
 
     private final PendingActionRegistry registry;
     private final ObjectMapper objectMapper;
@@ -60,16 +73,52 @@ public class ToolConfirmationService {
         if (userId == null) {
             return toJson(errorBody("请先登录后再执行该操作"));
         }
+        String title = titleOf(toolCode);
+        String target = targetOf(toolCode, actionKey);
         PendingAction action = registry.createOrGet(
-                userId, AgentQueryContext.getSessionId(), toolCode, actionKey, CONFIRM_MESSAGE, replay);
-        AgentQueryContext.notifyConfirmRequired(action.id(), toolCode, action.message());
+                userId, AgentQueryContext.getSessionId(), toolCode, actionKey, title, target,
+                CONFIRM_MESSAGE, replay);
+        AgentQueryContext.notifyConfirmRequired(action.id(), toolCode, title, target, action.message());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("success", false);
         body.put("code", "NEED_CONFIRM");
         body.put("pendingActionId", action.id());
         body.put("tool", toolCode);
+        body.put("title", title);
+        body.put("target", target);
         body.put("message", action.message());
         return toJson(body);
+    }
+
+    /** 工具编码 → 用户可读标题 */
+    private String titleOf(String toolCode) {
+        return TOOL_TITLES.getOrDefault(toolCode, toolCode);
+    }
+
+    /**
+     * 动作参数签名 → 用户可读目标。
+     * <p>
+     * 只做展示用途：解析失败时原样返回签名，保证卡片至少有可追溯信息。
+     */
+    private String targetOf(String toolCode, String actionKey) {
+        if (actionKey == null || actionKey.isBlank()) {
+            return "";
+        }
+        String[] parts = actionKey.split(":");
+        try {
+            return switch (toolCode) {
+                case "markMailRead", "markMailUnread" -> "邮件序号：" + parts[1];
+                case "classifyMail", "importResumeFromMail" -> "邮件 ID：" + parts[1];
+                case "reviewMailClassification" -> "分类记录 ID：" + parts[1]
+                        + "（结论：" + ("true".equalsIgnoreCase(parts[2]) ? "是简历" : "不是简历") + "）";
+                case "reparseResume", "updateResumeFields" -> "简历 ID：" + parts[1];
+                case "runResumeMatch" -> "岗位 ID：" + parts[1];
+                case "sendInterviewInvitation" -> "简历 ID：" + parts[1] + "，岗位 ID：" + parts[2];
+                default -> actionKey;
+            };
+        } catch (RuntimeException e) {
+            return actionKey;
+        }
     }
 
     /** 用户确认：在发起时的登录上下文中重放动作，返回动作结果 */

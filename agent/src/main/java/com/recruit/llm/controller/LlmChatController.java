@@ -254,10 +254,13 @@ public class LlmChatController {
         }
 
         @Override
-        public void confirmRequired(String pendingActionId, String toolCode, String message) {
+        public void confirmRequired(String pendingActionId, String toolCode, String title,
+                                    String target, String message) {
             java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
             payload.put("pendingActionId", pendingActionId);
             payload.put("toolCode", toolCode);
+            payload.put("title", title);
+            payload.put("target", target);
             payload.put("message", message);
             send("confirm_required", payload);
         }

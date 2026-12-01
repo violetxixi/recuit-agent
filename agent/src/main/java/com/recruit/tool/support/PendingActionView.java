@@ -5,6 +5,8 @@ package com.recruit.tool.support;
  */
 public record PendingActionView(String id,
                                 String toolCode,
+                                String title,
+                                String target,
                                 String message,
                                 long expireAt) {
 }

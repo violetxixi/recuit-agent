@@ -17,6 +17,7 @@ public interface ToolCallListener {
     }
 
     /** 写操作被确认门禁拦截，需要用户点击确认卡片 */
-    default void onConfirmRequired(String pendingActionId, String toolCode, String message) {
+    default void onConfirmRequired(String pendingActionId, String toolCode, String title,
+                                   String target, String message) {
     }
 }

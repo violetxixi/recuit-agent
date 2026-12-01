@@ -13,6 +13,14 @@ public class AgentToolView {
     private String description;
     private Integer enabled;
     private Integer sort;
+    /** 风险级别：L0-L3 */
+    private String riskLevel;
+    /** 1=写操作，0=只读 */
+    private Integer writeOperation;
+    /** 1=调用前需用户确认 */
+    private Integer needConfirm;
+    /** 默认超时（毫秒） */
+    private Integer timeoutMs;
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -37,4 +45,16 @@ public class AgentToolView {
 
     public Integer getSort() { return sort; }
     public void setSort(Integer sort) { this.sort = sort; }
+
+    public String getRiskLevel() { return riskLevel; }
+    public void setRiskLevel(String riskLevel) { this.riskLevel = riskLevel; }
+
+    public Integer getWriteOperation() { return writeOperation; }
+    public void setWriteOperation(Integer writeOperation) { this.writeOperation = writeOperation; }
+
+    public Integer getNeedConfirm() { return needConfirm; }
+    public void setNeedConfirm(Integer needConfirm) { this.needConfirm = needConfirm; }
+
+    public Integer getTimeoutMs() { return timeoutMs; }
+    public void setTimeoutMs(Integer timeoutMs) { this.timeoutMs = timeoutMs; }
 }
