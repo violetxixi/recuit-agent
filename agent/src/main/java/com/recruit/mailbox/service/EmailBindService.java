@@ -285,7 +285,13 @@ public class EmailBindService {
                     "IMAP 认证失败：请检查邮箱账号/授权码，并确认邮箱已开启 IMAP 服务");
         } catch (Exception e) {
             log.warn("IMAP 连接失败 userId={}, host={}, error={}", me, host, e.getMessage());
-            return new ImapTestResult(false, "IMAP 连接失败：" + friendlyMessage(e));
+            String message = friendlyMessage(e);
+            if (message != null && message.contains("Unsafe Login")) {
+                return new ImapTestResult(false,
+                        "163/126 邮箱拒绝登录：请在邮箱网页端开启 IMAP/SMTP 服务，"
+                                + "并使用「客户端授权码」作为密码（不是登录密码）");
+            }
+            return new ImapTestResult(false, "IMAP 连接失败：" + message);
         }
     }
 

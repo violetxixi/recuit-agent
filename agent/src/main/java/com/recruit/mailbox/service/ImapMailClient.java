@@ -28,13 +28,17 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
+import java.lang.reflect.Method;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 
 /**
@@ -374,6 +378,7 @@ public class ImapMailClient {
         Store store = session.getStore(protocol);
         try {
             store.connect(config.host(), config.port(), config.username(), config.password());
+            sendClientId(store, config.host());
             Folder folder = store.getFolder("INBOX");
             folder.open(mode);
             return new Connection(store, folder);
@@ -381,6 +386,39 @@ public class ImapMailClient {
             closeQuietly(store);
             throw e;
         }
+    }
+
+    /**
+     * 网易邮箱（163/126/yeah.net/188.com）要求客户端在登录后发送 IMAP ID 命令，
+     * 否则打开邮箱时会返回 "Unsafe Login"。
+     * <p>
+     * Angus Mail 的 IMAPStore 提供 id(Map) 方法；这里通过反射调用，避免绑定具体实现类。
+     * 非网易邮箱直接跳过。
+     */
+    private void sendClientId(Store store, String host) {
+        if (!isNetEaseHost(host)) {
+            return;
+        }
+        try {
+            Method idMethod = store.getClass().getMethod("id", Map.class);
+            Map<String, String> params = new HashMap<>();
+            params.put("name", "AndaRecruitAssistant");
+            params.put("version", "1.0.0");
+            params.put("vendor", "Anda");
+            params.put("support-email", "hr@anda-smart.com");
+            idMethod.invoke(store, params);
+            log.debug("已发送 IMAP ID 客户端标识 host={}", host);
+        } catch (NoSuchMethodException e) {
+            log.warn("当前 IMAP 客户端不支持 ID 命令 host={}", host);
+        } catch (Exception e) {
+            log.warn("发送 IMAP ID 失败 host={}: {}", host, e.getMessage());
+        }
+    }
+
+    private boolean isNetEaseHost(String host) {
+        String h = host == null ? "" : host.toLowerCase(Locale.ROOT);
+        return h.endsWith("163.com") || h.endsWith("126.com")
+                || h.endsWith("yeah.net") || h.endsWith("188.com");
     }
 
     private static void closeQuietly(Store store) {
