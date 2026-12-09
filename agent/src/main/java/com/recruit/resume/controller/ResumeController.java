@@ -39,9 +39,10 @@ public class ResumeController {
         this.taskService = taskService;
     }
 
-    /** 批量上传简历（PDF/Word/图片），逐个文件独立解析 */
+    /** 批量上传简历（PDF/Word/图片），逐个文件独立解析；未携带文件时返回友好业务提示 */
     @PostMapping("/upload")
-    public Result<BatchUploadResult> upload(@RequestParam("files") MultipartFile[] files) {
+    public Result<BatchUploadResult> upload(
+            @RequestParam(value = "files", required = false) MultipartFile[] files) {
         return Result.success(service.upload(files));
     }
 
